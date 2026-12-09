@@ -1,6 +1,7 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+/* Landscape phones need the side-by-side layout even below the lg breakpoint. */
+@custom-variant short (@media (orientation: landscape) and (max-height: 600px));
 
 @layer base {
   html {
@@ -13,9 +14,13 @@
     overscroll-behavior: none;
   }
 
+  button:enabled {
+    cursor: pointer;
+  }
+
   /* Only show focus rings for keyboard users, but never suppress them entirely. */
   :focus-visible {
-    outline: 2px solid theme('colors.sky.300');
+    outline: 2px solid var(--color-sky-300);
     outline-offset: 2px;
   }
 }
