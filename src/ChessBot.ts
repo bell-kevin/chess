@@ -1,11 +1,50 @@
 import { ChessGame } from './ChessGame';
 import { Difficulty, Move, PieceColor, PieceType } from './types';
-import { getOppositeColor, PIECE_VALUES } from './utils';
+import { PIECE_VALUES } from './utils';
 
 /** Any score at or beyond this magnitude is a forced mate, not an evaluation. */
 const MATE_SCORE = 100_000;
 const MATE_THRESHOLD = MATE_SCORE - 1000;
+/** Beyond any real score, mates included. A finite stand-in for infinity. */
+const INF = 1_000_000;
 const MAX_QUIESCENCE_PLY = 6;
+
+/**
+ * How many times longer the search takes to finish one more ply than it took
+ * to finish every ply so far: the typical value, used to decide whether the
+ * next ply can finish within the time budget.
+ */
+const ITERATION_GROWTH = 4;
+
+/**
+ * Transposition table size. 2^18 entries is about 3.5 MB per search worker,
+ * plenty for a few seconds of search and gentle enough for a phone.
+ */
+const TT_BITS = 18;
+const TT_SIZE = 1 << TT_BITS;
+const TT_MASK = TT_SIZE - 1;
+const TT_EXACT = 1;
+/** The stored score is a lower bound: the node failed high. */
+const TT_LOWER = 2;
+/** The stored score is an upper bound: the node failed low. */
+const TT_UPPER = 3;
+
+/** Move-ordering tiers. Each is far enough above the next that they never mix. */
+const ORDER_HASH_MOVE = 10_000_000;
+const ORDER_CAPTURE = 1_000_000;
+const ORDER_PROMOTION = 900_000;
+const ORDER_KILLER_1 = 800_000;
+const ORDER_KILLER_2 = 700_000;
+/** Quiet moves rank by history, capped so they always stay below killers. */
+const HISTORY_CAP = 600_000;
+
+/** Packs a move into one number (never 0) for the transposition table. */
+const PROMOTION_CODE: Record<string, number> = { queen: 1, rook: 2, bishop: 3, knight: 4 };
+const encodeMove = (move: Move): number =>
+  1 +
+  (move.from.row * 8 + move.from.col) +
+  (move.to.row * 8 + move.to.col) * 64 +
+  (move.promotion ? PROMOTION_CODE[move.promotion] : 0) * 4096;
 
 /**
  * Piece-square tables, in board order: row 0 is rank 8, so they read the way a
@@ -165,8 +204,9 @@ export interface BotOptions {
 }
 
 /**
- * A negamax search with alpha-beta pruning, iterative deepening, quiescence and
- * MVV-LVA move ordering.
+ * A negamax search with alpha-beta pruning, principal variation search,
+ * iterative deepening, quiescence and a transposition table, with moves
+ * ordered by hash move, MVV-LVA, killers and history.
  *
  * The search runs directly on a private clone using make/unmake, so it never
  * touches the caller's game and never allocates a board per node.
@@ -178,13 +218,42 @@ export class ChessBot {
 
   private game!: ChessGame;
   private deadline = 0;
+  private searchStartedAt = 0;
+  private budgetMs = 0;
   private nodes = 0;
   /** Two killer moves per ply: quiet moves that caused a cutoff at that depth. */
   private killers: (Move | null)[][] = [];
+  /**
+   * How often each quiet move (from-square x to-square) has caused a cutoff,
+   * weighted by depth. Orders the quiet moves that are not killers.
+   */
+  private history = new Int32Array(64 * 64);
   /** Triangular table of principal variations: `pv[ply]` is the line from there. */
   private pv: Move[][] = [];
   /** Only `analyse` needs the line, so playing a move does not pay for it. */
   private collectPv = false;
+
+  /**
+   * The transposition table: what earlier searches learned about a position,
+   * indexed by its hash. Iterative deepening revisits the same positions every
+   * iteration and transpositions reach them by several move orders, so this
+   * mostly saves searching them again - and its best move, tried first, is the
+   * single best move-ordering hint there is. Allocated on first use.
+   */
+  private ttKey: Int32Array | null = null;
+  private ttMove = new Int32Array(0);
+  private ttScore = new Int32Array(0);
+  private ttDepth = new Int8Array(0);
+  private ttFlag = new Uint8Array(0);
+
+  /** Scratch space for `evaluate`, reused so it never allocates. */
+  private readonly evalSquares = new Int8Array(32);
+  private readonly whitePawnFiles = new Int8Array(8);
+  private readonly blackPawnFiles = new Int8Array(8);
+  /** Per file, the row of White's rearmost pawn (largest row), or -1. */
+  private readonly whitePawnRearRow = new Int8Array(8);
+  /** Per file, the row of Black's rearmost pawn (smallest row), or 8. */
+  private readonly blackPawnRearRow = new Int8Array(8);
 
   constructor(difficulty: Difficulty = 'medium', options: BotOptions = {}) {
     this.difficulty = difficulty;
@@ -219,17 +288,11 @@ export class ChessBot {
       return this.pickRandom(rootMoves);
     }
 
-    // Search a private copy so an aborted search can never leave the caller's
-    // game half-way through a move.
-    this.game = game.clone({ trackRepetition: false });
-    this.nodes = 0;
-    this.deadline =
-      Date.now() +
-      (timeBudgetMs ?? this.timeBudgetOverride ?? profile.timeBudgetMs);
-    this.killers = Array.from({ length: profile.maxDepth + MAX_QUIESCENCE_PLY + 2 }, () => [
-      null,
-      null,
-    ]);
+    this.prepareSearch(
+      game,
+      profile.maxDepth,
+      timeBudgetMs ?? this.timeBudgetOverride ?? profile.timeBudgetMs,
+    );
 
     const searchMoves = this.orderMoves(
       this.game.getLegalMoves(this.game.getCurrentPlayer()),
@@ -243,9 +306,15 @@ export class ChessBot {
     let searchCompleted = false;
 
     for (let depth = 1; depth <= profile.maxDepth; depth++) {
+      if (!this.canStartIteration()) break;
       try {
         // Only adopt a depth that finished: a partial iteration is unreliable.
-        scored = this.searchRoot(depth, scored, profile.useQuiescence);
+        scored = this.searchRoot(
+          depth,
+          scored,
+          profile.useQuiescence,
+          profile.slackCentipawns,
+        );
         searchCompleted = true;
       } catch (error) {
         if (error instanceof SearchTimeout) break;
@@ -276,6 +345,50 @@ export class ChessBot {
     return rootMoves.find((move) => this.sameMove(move, chosen)) ?? rootMoves[0];
   }
 
+  /**
+   * Resets the per-search state. The search works on a private copy so an
+   * aborted search can never leave the caller's game half-way through a move.
+   */
+  private prepareSearch(game: ChessGame, maxDepth: number, budgetMs: number): void {
+    this.game = game.clone({ trackRepetition: false });
+    this.nodes = 0;
+    this.searchStartedAt = Date.now();
+    this.budgetMs = budgetMs;
+    this.deadline = this.searchStartedAt + budgetMs;
+    this.killers = Array.from({ length: maxDepth + MAX_QUIESCENCE_PLY + 2 }, () => [
+      null,
+      null,
+    ]);
+    this.history.fill(0);
+
+    if (!this.ttKey) {
+      this.ttKey = new Int32Array(TT_SIZE);
+      this.ttMove = new Int32Array(TT_SIZE);
+      this.ttScore = new Int32Array(TT_SIZE);
+      this.ttDepth = new Int8Array(TT_SIZE);
+      this.ttFlag = new Uint8Array(TT_SIZE);
+    } else {
+      // Every search starts from an empty table, so a bot's answer depends only
+      // on the position it is given - never on what it was asked before.
+      this.ttFlag.fill(0);
+    }
+  }
+
+  /**
+   * Whether the next iteration of deepening is worth starting. Only completed
+   * iterations count, so one that runs out of time is thrown away whole - and
+   * finishing one more ply typically takes about four times as long as every
+   * shallower ply put together (anywhere from two to eight times, measured on
+   * opening and middlegame positions). Once a quarter of the budget is gone
+   * the next ply would usually not finish, so the bot answers with the depth
+   * already in hand rather than spend the rest of its budget on work it would
+   * discard.
+   */
+  private canStartIteration(): boolean {
+    const elapsed = Date.now() - this.searchStartedAt;
+    return elapsed < this.budgetMs && elapsed * ITERATION_GROWTH <= this.budgetMs;
+  }
+
 
   /**
    * Searches at full strength and reports what it found: the move to play, how
@@ -295,15 +408,11 @@ export class ChessBot {
 
     const maxDepth = options.maxDepth ?? ANALYSIS_MAX_DEPTH;
 
-    this.game = game.clone({ trackRepetition: false });
-    this.nodes = 0;
-    this.deadline =
-      Date.now() +
-      (options.timeBudgetMs ?? this.timeBudgetOverride ?? ANALYSIS_TIME_BUDGET_MS);
-    this.killers = Array.from({ length: maxDepth + MAX_QUIESCENCE_PLY + 2 }, () => [
-      null,
-      null,
-    ]);
+    this.prepareSearch(
+      game,
+      maxDepth,
+      options.timeBudgetMs ?? this.timeBudgetOverride ?? ANALYSIS_TIME_BUDGET_MS,
+    );
     this.pv = [];
     this.collectPv = true;
 
@@ -315,8 +424,10 @@ export class ChessBot {
 
     try {
       for (let depth = 1; depth <= maxDepth; depth++) {
+        if (!this.canStartIteration()) break;
         try {
-          scored = this.searchRoot(depth, scored, true);
+          // No slack: a hint only needs the best move and its exact score.
+          scored = this.searchRoot(depth, scored, true, 0);
           depthReached = depth;
         } catch (error) {
           if (error instanceof SearchTimeout) break;
@@ -351,30 +462,47 @@ export class ChessBot {
    * One iteration of iterative deepening. Previous scores order the root moves,
    * which is where move ordering pays off most.
    *
-   * Every root move is searched with a full window. Narrowing it with alpha
-   * would prune faster, but then a move that fails low comes back as a *bound*
-   * pinned at alpha rather than its real score - and the easier difficulties
-   * pick among moves within a few centipawns of the best, so they would happily
-   * choose a losing move that merely reported a tying bound. Exact root scores
-   * are worth more here than the extra pruning; the plies below still get the
-   * full benefit of alpha-beta.
+   * The easier difficulties pick among every move within `slack` centipawns of
+   * the best, so those moves need their real scores, not bounds: a move that
+   * merely failed low against the best would otherwise report a tying bound and
+   * could be picked although it loses. So every move whose score could still
+   * land within `slack` of the best is searched for its exact score, and only
+   * the rest are proven worse with a cheap zero-width search.
+   *
+   * Concretely, each move after the first is first tried against `floor`, one
+   * below the lowest score that could still be picked. A move that fails low
+   * there scores at most `floor` - strictly outside the slack of a best that
+   * can only rise - so it can never be chosen, and its bound is good enough for
+   * ordering the next iteration. A move that beats `floor` is searched again
+   * with a window open above it, which returns its exact score.
    */
   private searchRoot(
     depth: number,
     previous: RootResult[],
     useQuiescence: boolean,
+    slack: number,
   ): RootResult[] {
     const ordered = [...previous].sort((a, b) => b.score - a.score);
     const results: RootResult[] = [];
+    let best = -INF;
 
     for (const { move } of ordered) {
       this.game.applyMove(move);
       let score: number;
       try {
-        score = -this.negamax(depth - 1, -Infinity, Infinity, 1, useQuiescence);
+        if (results.length === 0) {
+          score = -this.negamax(depth - 1, -INF, INF, 1, useQuiescence);
+        } else {
+          const floor = Math.max(-INF, best - slack - 1);
+          score = -this.negamax(depth - 1, -floor - 1, -floor, 1, useQuiescence);
+          if (score > floor) {
+            score = -this.negamax(depth - 1, -INF, -floor, 1, useQuiescence);
+          }
+        }
       } finally {
         this.game.revertMove();
       }
+      if (score > best) best = score;
       results.push(
         this.collectPv ? { move, score, line: [move, ...this.pv[1]] } : { move, score },
       );
@@ -383,6 +511,12 @@ export class ChessBot {
     return results.sort((a, b) => b.score - a.score);
   }
 
+  /**
+   * Principal variation search: the first move (the one ordering believes is
+   * best) gets the full window, and every later move only has to be shown to be
+   * no better, which a zero-width window proves far more cheaply. The rare move
+   * that turns out better is searched again with the full window.
+   */
   private negamax(
     depth: number,
     alpha: number,
@@ -395,48 +529,126 @@ export class ChessBot {
     // after a losing move never picks up a sibling's stale line.
     if (this.collectPv) this.pv[ply] = [];
 
+    const game = this.game;
     // Repetition is not tracked on the search clone, but the fifty-move rule and
     // dead positions are both cheap and worth knowing about.
-    if (this.game.getHalfmoveClock() >= 100 || this.game.hasInsufficientMaterial()) {
+    if (game.getHalfmoveClock() >= 100 || game.hasInsufficientMaterial()) {
       return 0;
     }
 
-    const color = this.game.getCurrentPlayer();
-    const moves = this.game.getLegalMoves(color);
-
-    if (moves.length === 0) {
-      // Prefer the fastest mate, and the slowest loss, by folding in the ply.
-      return this.game.isKingInCheck(color) ? -MATE_SCORE + ply : 0;
-    }
+    const color = game.getCurrentPlayer();
 
     if (depth <= 0) {
-      return useQuiescence
-        ? this.quiescence(alpha, beta, ply, 0)
-        : this.evaluate(color);
+      if (useQuiescence) return this.quiescence(alpha, beta, ply, 0);
+      // Even a bare static evaluation has to recognise mate and stalemate.
+      if (!game.hasLegalMove(color)) {
+        return game.isKingInCheck(color) ? -MATE_SCORE + ply : 0;
+      }
+      return this.evaluate(color);
     }
 
-    let best = -Infinity;
-    for (const move of this.orderMoves(moves, ply)) {
-      this.game.applyMove(move);
+    // A zero-width window only asks "better or worse than alpha?". Wider ones
+    // are on the principal variation, where the line itself matters, so the
+    // table never short-cuts them.
+    const isPv = beta - alpha > 1;
+    const alphaOrig = alpha;
+    const ttKey = this.ttKey!;
+    const ttIndex = game.getHashLo() & TT_MASK;
+    const hashHi = game.getHashHi();
+    let hashMove = 0;
+    if (this.ttFlag[ttIndex] !== 0 && ttKey[ttIndex] === hashHi) {
+      hashMove = this.ttMove[ttIndex];
+      if (!isPv && this.ttDepth[ttIndex] >= depth) {
+        const stored = this.fromTableScore(this.ttScore[ttIndex], ply);
+        const flag = this.ttFlag[ttIndex];
+        if (
+          flag === TT_EXACT ||
+          (flag === TT_LOWER && stored >= beta) ||
+          (flag === TT_UPPER && stored <= alpha)
+        ) {
+          return stored;
+        }
+      }
+    }
+
+    // Moves are generated pseudo-legally and checked for legality only when
+    // their turn comes: after a cutoff, the moves never reached are never
+    // checked at all.
+    const moves = this.orderMoves(game.generatePseudoLegalMoves(color), ply, hashMove);
+    const inCheck = game.isKingInCheck(color);
+
+    let best = -INF;
+    let bestMove = 0;
+    let legal = 0;
+    for (const move of moves) {
+      if (game.leavesOwnKingInCheck(move, inCheck)) continue;
+      legal += 1;
+
+      game.applyMove(move);
       let score: number;
       try {
-        score = -this.negamax(depth - 1, -beta, -alpha, ply + 1, useQuiescence);
+        if (legal === 1) {
+          score = -this.negamax(depth - 1, -beta, -alpha, ply + 1, useQuiescence);
+        } else {
+          score = -this.negamax(depth - 1, -alpha - 1, -alpha, ply + 1, useQuiescence);
+          if (score > alpha && score < beta) {
+            score = -this.negamax(depth - 1, -beta, -alpha, ply + 1, useQuiescence);
+          }
+        }
       } finally {
-        this.game.revertMove();
+        game.revertMove();
       }
 
-      if (score > best) best = score;
+      if (score > best) {
+        best = score;
+        bestMove = encodeMove(move);
+      }
       if (score > alpha) {
         alpha = score;
         if (this.collectPv) this.pv[ply] = [move, ...this.pv[ply + 1]];
       }
       if (alpha >= beta) {
-        if (!move.capturedPiece && !move.promotion) this.rememberKiller(move, ply);
+        if (!move.capturedPiece && !move.promotion) {
+          this.rememberKiller(move, ply);
+          const slot = (move.from.row * 8 + move.from.col) * 64 + move.to.row * 8 + move.to.col;
+          this.history[slot] = Math.min(HISTORY_CAP, this.history[slot] + depth * depth);
+        }
         break;
       }
     }
 
+    if (legal === 0) {
+      // Prefer the fastest mate, and the slowest loss, by folding in the ply.
+      return inCheck ? -MATE_SCORE + ply : 0;
+    }
+
+    // Keep the deepest result for a position; within one depth, the latest.
+    if (this.ttFlag[ttIndex] === 0 || ttKey[ttIndex] !== hashHi || depth >= this.ttDepth[ttIndex]) {
+      ttKey[ttIndex] = hashHi;
+      this.ttMove[ttIndex] = bestMove;
+      this.ttScore[ttIndex] = this.toTableScore(best, ply);
+      this.ttDepth[ttIndex] = depth;
+      this.ttFlag[ttIndex] =
+        best <= alphaOrig ? TT_UPPER : best >= beta ? TT_LOWER : TT_EXACT;
+    }
+
     return best;
+  }
+
+  /**
+   * Mate scores count plies from the root, but a table entry can be reached at
+   * any ply, so they are stored as distance from the position itself.
+   */
+  private toTableScore(score: number, ply: number): number {
+    if (score > MATE_THRESHOLD) return score + ply;
+    if (score < -MATE_THRESHOLD) return score - ply;
+    return score;
+  }
+
+  private fromTableScore(score: number, ply: number): number {
+    if (score > MATE_THRESHOLD) return score - ply;
+    if (score < -MATE_THRESHOLD) return score + ply;
+    return score;
   }
 
   /**
@@ -453,34 +665,43 @@ export class ChessBot {
     this.checkTime();
     if (this.collectPv) this.pv[ply] = [];
 
-    const color = this.game.getCurrentPlayer();
-    const inCheck = this.game.isKingInCheck(color);
-    const moves = this.game.getLegalMoves(color);
+    const game = this.game;
+    const color = game.getCurrentPlayer();
+    const inCheck = game.isKingInCheck(color);
 
-    if (moves.length === 0) return inCheck ? -MATE_SCORE + ply : 0;
+    let candidates: Move[];
+    let best: number;
 
-    const standPat = this.evaluate(color);
-    if (qDepth >= MAX_QUIESCENCE_PLY) return standPat;
-    if (!inCheck) {
+    if (inCheck) {
+      // Escaping check is forced, so every reply has to be considered there.
+      candidates = game.getLegalMoves(color);
+      if (candidates.length === 0) return -MATE_SCORE + ply;
+      if (qDepth >= MAX_QUIESCENCE_PLY) return this.evaluate(color);
+      best = -INF;
+    } else {
+      // A position with no legal move is stalemate, whatever the material says.
+      // One legal move is enough to rule that out, and finding one is cheap.
+      if (!game.hasLegalMove(color, false)) return 0;
+
+      const standPat = this.evaluate(color);
+      if (qDepth >= MAX_QUIESCENCE_PLY) return standPat;
       if (standPat >= beta) return standPat;
       // Standing pat leaves `pv[ply]` empty on purpose: the line ends here,
       // with the side to move declining to capture further.
       if (standPat > alpha) alpha = standPat;
+      best = standPat;
+      candidates = game.generatePseudoLegalCaptures(color);
     }
 
-    // Escaping check is forced, so every reply has to be considered there.
-    const candidates = inCheck
-      ? moves
-      : moves.filter((move) => move.capturedPiece || move.promotion);
-
-    let best = inCheck ? -Infinity : standPat;
     for (const move of this.orderMoves(candidates, ply)) {
-      this.game.applyMove(move);
+      // Evasions are legal already; captures are checked as they come up.
+      if (!inCheck && game.leavesOwnKingInCheck(move, false)) continue;
+      game.applyMove(move);
       let score: number;
       try {
         score = -this.quiescence(-beta, -alpha, ply + 1, qDepth + 1);
       } finally {
-        this.game.revertMove();
+        game.revertMove();
       }
       if (score > best) best = score;
       if (score > alpha) {
@@ -512,27 +733,49 @@ export class ChessBot {
   }
 
   /**
-   * Orders by most-valuable-victim / least-valuable-attacker, then promotions,
-   * then killer moves. Good ordering is what makes alpha-beta actually prune.
+   * Orders the table's best move first, then captures by most-valuable-victim /
+   * least-valuable-attacker, then promotions, then killer moves, then quiet
+   * moves by history. Good ordering is what makes alpha-beta actually prune.
+   *
+   * Each move is scored once up front; scoring inside the comparator would
+   * repeat the work on every comparison.
    */
-  private orderMoves(moves: Move[], ply: number): Move[] {
+  private orderMoves(moves: Move[], ply: number, hashMove = 0): Move[] {
     const killers = this.killers[ply] ?? [null, null];
-    return [...moves].sort((a, b) => this.moveScore(b, killers) - this.moveScore(a, killers));
+    const count = moves.length;
+    const scores = new Array<number>(count);
+    const order = new Array<number>(count);
+    for (let i = 0; i < count; i++) {
+      scores[i] = this.moveScore(moves[i], killers, hashMove);
+      order[i] = i;
+    }
+    // Ties keep generation order, as the stable sort this replaces did.
+    order.sort((a, b) => scores[b] - scores[a] || a - b);
+    const sorted = new Array<Move>(count);
+    for (let i = 0; i < count; i++) sorted[i] = moves[order[i]];
+    return sorted;
   }
 
-  private moveScore(move: Move, killers: (Move | null)[]): number {
+  private moveScore(move: Move, killers: (Move | null)[], hashMove: number): number {
+    if (hashMove !== 0 && encodeMove(move) === hashMove) return ORDER_HASH_MOVE;
     let score = 0;
     if (move.capturedPiece) {
       score +=
-        10_000 +
+        ORDER_CAPTURE +
         PIECE_VALUES[move.capturedPiece.type] * 10 -
         PIECE_VALUES[move.piece.type];
     }
-    if (move.promotion) score += 9_000 + PIECE_VALUES[move.promotion];
+    if (move.promotion) score += ORDER_PROMOTION + PIECE_VALUES[move.promotion];
     if (move.castling) score += 500;
     if (!move.capturedPiece && !move.promotion) {
-      if (killers[0] && this.sameMove(killers[0], move)) score += 900;
-      else if (killers[1] && this.sameMove(killers[1], move)) score += 800;
+      if (killers[0] && this.sameMove(killers[0], move)) score += ORDER_KILLER_1;
+      else if (killers[1] && this.sameMove(killers[1], move)) score += ORDER_KILLER_2;
+      else {
+        score +=
+          this.history[
+            (move.from.row * 8 + move.from.col) * 64 + move.to.row * 8 + move.to.col
+          ];
+      }
     }
     return score;
   }
@@ -545,22 +788,47 @@ export class ChessBot {
     let white = 0;
     let black = 0;
     let nonPawnMaterial = 0;
+    let whiteBishops = 0;
+    let blackBishops = 0;
 
-    const bishops: Record<PieceColor, number> = { white: 0, black: 0 };
-    // Pawn counts per file, used for doubled and isolated pawn penalties.
-    const pawnFiles: Record<PieceColor, number[]> = {
-      white: new Array(8).fill(0),
-      black: new Array(8).fill(0),
-    };
+    // Pawn counts per file, for doubled and isolated pawns, and each side's
+    // rearmost pawn per file, which settles whether an enemy pawn is passed
+    // without walking the files ahead of it.
+    const whiteFiles = this.whitePawnFiles;
+    const blackFiles = this.blackPawnFiles;
+    const whiteRear = this.whitePawnRearRow;
+    const blackRear = this.blackPawnRearRow;
+    whiteFiles.fill(0);
+    blackFiles.fill(0);
+    whiteRear.fill(-1);
+    blackRear.fill(8);
+
+    // One pass over the board finds the pieces; the second pass visits only
+    // those squares rather than all 64 again.
+    const squares = this.evalSquares;
+    let pieceCount = 0;
 
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 8; col++) {
         const piece = game.readSquare(row, col);
         if (!piece) continue;
-        if (piece.type === 'pawn') pawnFiles[piece.color][col] += 1;
-        if (piece.type === 'bishop') bishops[piece.color] += 1;
-        if (piece.type !== 'pawn' && piece.type !== 'king') {
-          nonPawnMaterial += PIECE_VALUES[piece.type];
+        if (pieceCount < squares.length) squares[pieceCount] = row * 8 + col;
+        pieceCount += 1;
+        const type = piece.type;
+        if (type === 'pawn') {
+          if (piece.color === 'white') {
+            whiteFiles[col] += 1;
+            if (row > whiteRear[col]) whiteRear[col] = row;
+          } else {
+            blackFiles[col] += 1;
+            if (row < blackRear[col]) blackRear[col] = row;
+          }
+        } else if (type !== 'king') {
+          nonPawnMaterial += PIECE_VALUES[type];
+          if (type === 'bishop') {
+            if (piece.color === 'white') whiteBishops += 1;
+            else blackBishops += 1;
+          }
         }
       }
     }
@@ -569,56 +837,55 @@ export class ChessBot {
     // stops mattering and king activity starts to.
     const isEndgame = nonPawnMaterial <= 2600;
 
-    for (let row = 0; row < 8; row++) {
-      for (let col = 0; col < 8; col++) {
-        const piece = game.readSquare(row, col);
-        if (!piece) continue;
+    // More than 32 pieces only arises from a contrived FEN; fall back to
+    // visiting every square rather than overrunning the scratch list.
+    const visitAll = pieceCount > squares.length;
+    const visits = visitAll ? 64 : pieceCount;
 
-        const tableRow = piece.color === 'white' ? row : 7 - row;
-        const table =
-          piece.type === 'king' && isEndgame ? KING_ENDGAME_PST : PST[piece.type];
-        let value = PIECE_VALUES[piece.type] + table[tableRow][col];
+    for (let i = 0; i < visits; i++) {
+      const square = visitAll ? i : squares[i];
+      const row = square >> 3;
+      const col = square & 7;
+      const piece = game.readSquare(row, col);
+      if (!piece) continue;
 
-        if (piece.type === 'pawn') {
-          const files = pawnFiles[piece.color];
-          if (files[col] > 1) value -= 12; // doubled
-          const hasNeighbour =
-            (col > 0 && files[col - 1] > 0) || (col < 7 && files[col + 1] > 0);
-          if (!hasNeighbour) value -= 18; // isolated
-          if (this.isPassedPawn(row, col, piece.color, game)) {
-            const rank = piece.color === 'white' ? 7 - row : row;
-            value += 12 * rank;
+      const isWhite = piece.color === 'white';
+      const tableRow = isWhite ? row : 7 - row;
+      const table =
+        piece.type === 'king' && isEndgame ? KING_ENDGAME_PST : PST[piece.type];
+      let value = PIECE_VALUES[piece.type] + table[tableRow][col];
+
+      if (piece.type === 'pawn') {
+        const files = isWhite ? whiteFiles : blackFiles;
+        if (files[col] > 1) value -= 12; // doubled
+        const hasNeighbour =
+          (col > 0 && files[col - 1] > 0) || (col < 7 && files[col + 1] > 0);
+        if (!hasNeighbour) value -= 18; // isolated
+
+        // Passed: no enemy pawn ahead of it on its own or an adjacent file.
+        // White advances towards row 0, so a black pawn is ahead of it when its
+        // row is smaller, and Black's rearmost pawn per file is the one to test.
+        let passed = true;
+        const from = col > 0 ? col - 1 : 0;
+        const to = col < 7 ? col + 1 : 7;
+        for (let c = from; c <= to; c++) {
+          if (isWhite ? blackRear[c] < row : whiteRear[c] > row) {
+            passed = false;
+            break;
           }
         }
-
-        if (piece.color === 'white') white += value;
-        else black += value;
+        if (passed) value += 12 * (isWhite ? 7 - row : row);
       }
+
+      if (isWhite) white += value;
+      else black += value;
     }
 
-    if (bishops.white >= 2) white += 35;
-    if (bishops.black >= 2) black += 35;
+    if (whiteBishops >= 2) white += 35;
+    if (blackBishops >= 2) black += 35;
 
     const score = white - black;
     return color === 'white' ? score : -score;
-  }
-
-  /** No enemy pawn ahead of it on its own or an adjacent file. */
-  private isPassedPawn(
-    row: number,
-    col: number,
-    color: PieceColor,
-    game: ChessGame,
-  ): boolean {
-    const direction = color === 'white' ? -1 : 1;
-    const enemy = getOppositeColor(color);
-    for (let r = row + direction; r >= 0 && r <= 7; r += direction) {
-      for (let c = Math.max(0, col - 1); c <= Math.min(7, col + 1); c++) {
-        const piece = game.readSquare(r, c);
-        if (piece?.type === 'pawn' && piece.color === enemy) return false;
-      }
-    }
-    return true;
   }
 
   private checkTime(): void {

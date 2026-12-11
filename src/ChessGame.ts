@@ -36,6 +36,71 @@ const BISHOP_DIRECTIONS = [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
 
 type Offsets = readonly (readonly [number, number])[];
 
+// Flat copies of the offsets for `isSquareAttacked`, the hottest function in
+// the search: indexed loops over plain arrays avoid the iterator and the
+// destructuring a `for...of` over tuples costs on every call.
+const KNIGHT_DR = KNIGHT_OFFSETS.map(([dr]) => dr);
+const KNIGHT_DC = KNIGHT_OFFSETS.map(([, dc]) => dc);
+const KING_DR = KING_OFFSETS.map(([dr]) => dr);
+const KING_DC = KING_OFFSETS.map(([, dc]) => dc);
+const ROOK_DR = ROOK_DIRECTIONS.map(([dr]) => dr);
+const ROOK_DC = ROOK_DIRECTIONS.map(([, dc]) => dc);
+const BISHOP_DR = BISHOP_DIRECTIONS.map(([dr]) => dr);
+const BISHOP_DC = BISHOP_DIRECTIONS.map(([, dc]) => dc);
+
+// ------------------------------------------------------------ hashing ----
+
+/**
+ * Zobrist keys: one random number per piece per square, plus the side to move,
+ * castling rights and en passant file. XOR-ing together the keys for whatever
+ * is on the board gives a position a near-unique 64-bit fingerprint (kept as
+ * two 32-bit halves), and a move only has to XOR in what it changed. The
+ * search's transposition table is keyed on it.
+ *
+ * The generator is seeded so a given position always hashes the same way,
+ * which keeps the bot's play reproducible.
+ */
+const PIECE_INDEX: Record<PieceType, number> = {
+  pawn: 0, knight: 1, bishop: 2, rook: 3, queen: 4, king: 5,
+};
+
+const ZOBRIST = (() => {
+  let state = 0x9e3779b9;
+  const next = () => {
+    // xorshift32
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state | 0;
+  };
+  const fill = (length: number) => {
+    const lo = new Int32Array(length);
+    const hi = new Int32Array(length);
+    for (let i = 0; i < length; i++) {
+      lo[i] = next();
+      hi[i] = next();
+    }
+    return { lo, hi };
+  };
+  return {
+    // [colour * 6 + piece] * 64 + square
+    pieces: fill(12 * 64),
+    // Indexed by the four castling rights packed into a nibble.
+    castling: fill(16),
+    enPassantFile: fill(8),
+    side: fill(1),
+  };
+})();
+
+const pieceKeyIndex = (piece: Piece, row: number, col: number): number =>
+  ((piece.color === 'white' ? 0 : 6) + PIECE_INDEX[piece.type]) * 64 + row * 8 + col;
+
+const castlingIndex = (rights: CastlingRights): number =>
+  (rights.whiteKingside ? 1 : 0) |
+  (rights.whiteQueenside ? 2 : 0) |
+  (rights.blackKingside ? 4 : 0) |
+  (rights.blackQueenside ? 8 : 0);
+
 const PROMOTION_PIECES: PromotionPiece[] = ['queen', 'rook', 'bishop', 'knight'];
 
 const FEN_TO_PIECE: Record<string, PieceType> = {
@@ -67,6 +132,8 @@ interface UndoRecord {
   halfmoveClock: number;
   fullmoveNumber: number;
   positionKey: string | null;
+  hashLo: number;
+  hashHi: number;
 }
 
 /**
@@ -105,6 +172,10 @@ export class ChessGame {
   private legalMoveCache: Move[] | null = null;
   private legalMoveCacheColor: PieceColor | null = null;
 
+  /** The two halves of the position's Zobrist hash, kept up to date by every move. */
+  private hashLo = 0;
+  private hashHi = 0;
+
   constructor(fen: string = STARTING_FEN, options: { trackRepetition?: boolean } = {}) {
     this.trackRepetition = options.trackRepetition ?? true;
     const parsed = ChessGame.parseFEN(fen);
@@ -115,6 +186,7 @@ export class ChessGame {
     this.halfmoveClock = parsed.halfmoveClock;
     this.fullmoveNumber = parsed.fullmoveNumber;
     this.refreshKingPositions();
+    this.refreshHash();
     if (this.trackRepetition) {
       this.positionCounts.set(this.getPositionKey(), 1);
     }
@@ -280,6 +352,19 @@ export class ChessGame {
     return this.board[row][col];
   }
 
+  /**
+   * The low half of the position's Zobrist hash. Together with `getHashHi` it
+   * identifies the position (pieces, side to move, castling rights and en
+   * passant file) for the search's transposition table.
+   */
+  public getHashLo(): number {
+    return this.hashLo;
+  }
+
+  public getHashHi(): number {
+    return this.hashHi;
+  }
+
   public clone(options: { trackRepetition?: boolean } = {}): ChessGame {
     const copy = new ChessGame(this.toFEN(), {
       trackRepetition: options.trackRepetition ?? false,
@@ -304,6 +389,7 @@ export class ChessGame {
     this.positionCounts = new Map();
     this.invalidateCache();
     this.refreshKingPositions();
+    this.refreshHash();
     if (this.trackRepetition) {
       this.positionCounts.set(this.getPositionKey(), 1);
     }
@@ -324,6 +410,50 @@ export class ChessGame {
     }
   }
 
+  /** Hashes the position from scratch. Moves keep it current incrementally. */
+  private refreshHash(): void {
+    let lo = 0;
+    let hi = 0;
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const piece = this.board[row][col];
+        if (!piece) continue;
+        const index = pieceKeyIndex(piece, row, col);
+        lo ^= ZOBRIST.pieces.lo[index];
+        hi ^= ZOBRIST.pieces.hi[index];
+      }
+    }
+    const rights = castlingIndex(this.castlingRights);
+    lo ^= ZOBRIST.castling.lo[rights];
+    hi ^= ZOBRIST.castling.hi[rights];
+    if (this.enPassantTarget) {
+      lo ^= ZOBRIST.enPassantFile.lo[this.enPassantTarget.col];
+      hi ^= ZOBRIST.enPassantFile.hi[this.enPassantTarget.col];
+    }
+    if (this.currentPlayer === 'black') {
+      lo ^= ZOBRIST.side.lo[0];
+      hi ^= ZOBRIST.side.hi[0];
+    }
+    this.hashLo = lo;
+    this.hashHi = hi;
+  }
+
+  /** Hashes the position from scratch, for tests that check the incremental hash. */
+  public computeHashFromScratch(): { lo: number; hi: number } {
+    const saved = { lo: this.hashLo, hi: this.hashHi };
+    this.refreshHash();
+    const fresh = { lo: this.hashLo, hi: this.hashHi };
+    this.hashLo = saved.lo;
+    this.hashHi = saved.hi;
+    return fresh;
+  }
+
+  private togglePiece(piece: Piece, row: number, col: number): void {
+    const index = pieceKeyIndex(piece, row, col);
+    this.hashLo ^= ZOBRIST.pieces.lo[index];
+    this.hashHi ^= ZOBRIST.pieces.hi[index];
+  }
+
   // ------------------------------------------------------- attack tests ----
 
   /**
@@ -333,59 +463,71 @@ export class ChessGame {
    */
   public isSquareAttacked(pos: Position, byColor: PieceColor): boolean {
     const { row, col } = pos;
+    const board = this.board;
 
     // Pawns. White pawns move towards row 0, so they attack from row + 1.
     const pawnRow = byColor === 'white' ? row + 1 : row - 1;
     if (pawnRow >= 0 && pawnRow < 8) {
-      for (const dc of [-1, 1]) {
-        const c = col + dc;
-        if (c < 0 || c > 7) continue;
-        const piece = this.board[pawnRow][c];
+      const pawns = board[pawnRow];
+      if (col > 0) {
+        const piece = pawns[col - 1];
+        if (piece && piece.color === byColor && piece.type === 'pawn') return true;
+      }
+      if (col < 7) {
+        const piece = pawns[col + 1];
         if (piece && piece.color === byColor && piece.type === 'pawn') return true;
       }
     }
 
-    for (const [dr, dc] of KNIGHT_OFFSETS) {
-      const r = row + dr;
-      const c = col + dc;
+    for (let i = 0; i < 8; i++) {
+      const r = row + KNIGHT_DR[i];
+      const c = col + KNIGHT_DC[i];
       if (r < 0 || r > 7 || c < 0 || c > 7) continue;
-      const piece = this.board[r][c];
+      const piece = board[r][c];
       if (piece && piece.color === byColor && piece.type === 'knight') return true;
     }
 
-    for (const [dr, dc] of KING_OFFSETS) {
-      const r = row + dr;
-      const c = col + dc;
+    for (let i = 0; i < 8; i++) {
+      const r = row + KING_DR[i];
+      const c = col + KING_DC[i];
       if (r < 0 || r > 7 || c < 0 || c > 7) continue;
-      const piece = this.board[r][c];
+      const piece = board[r][c];
       if (piece && piece.color === byColor && piece.type === 'king') return true;
     }
 
-    for (const [dr, dc] of ROOK_DIRECTIONS) {
-      for (let i = 1; i < 8; i++) {
-        const r = row + i * dr;
-        const c = col + i * dc;
-        if (r < 0 || r > 7 || c < 0 || c > 7) break;
-        const piece = this.board[r][c];
-        if (!piece) continue;
-        if (piece.color === byColor && (piece.type === 'rook' || piece.type === 'queen')) {
-          return true;
+    for (let d = 0; d < 4; d++) {
+      const dr = ROOK_DR[d];
+      const dc = ROOK_DC[d];
+      let r = row + dr;
+      let c = col + dc;
+      while (r >= 0 && r <= 7 && c >= 0 && c <= 7) {
+        const piece = board[r][c];
+        if (piece) {
+          if (piece.color === byColor && (piece.type === 'rook' || piece.type === 'queen')) {
+            return true;
+          }
+          break;
         }
-        break;
+        r += dr;
+        c += dc;
       }
     }
 
-    for (const [dr, dc] of BISHOP_DIRECTIONS) {
-      for (let i = 1; i < 8; i++) {
-        const r = row + i * dr;
-        const c = col + i * dc;
-        if (r < 0 || r > 7 || c < 0 || c > 7) break;
-        const piece = this.board[r][c];
-        if (!piece) continue;
-        if (piece.color === byColor && (piece.type === 'bishop' || piece.type === 'queen')) {
-          return true;
+    for (let d = 0; d < 4; d++) {
+      const dr = BISHOP_DR[d];
+      const dc = BISHOP_DC[d];
+      let r = row + dr;
+      let c = col + dc;
+      while (r >= 0 && r <= 7 && c >= 0 && c <= 7) {
+        const piece = board[r][c];
+        if (piece) {
+          if (piece.color === byColor && (piece.type === 'bishop' || piece.type === 'queen')) {
+            return true;
+          }
+          break;
         }
-        break;
+        r += dr;
+        c += dc;
       }
     }
 
@@ -406,17 +548,119 @@ export class ChessGame {
       return this.legalMoveCache;
     }
 
+    const inCheck = this.isKingInCheck(color);
     const legal: Move[] = [];
     for (const move of this.generatePseudoLegalMoves(color)) {
-      this.applyMove(move);
-      const leavesKingInCheck = this.isKingInCheck(color);
-      this.revertMove();
-      if (!leavesKingInCheck) legal.push(move);
+      if (!this.leavesOwnKingInCheck(move, inCheck)) legal.push(move);
     }
 
     this.legalMoveCache = legal;
     this.legalMoveCacheColor = color;
     return legal;
+  }
+
+  /**
+   * True if `color` has at least one legal move. Generates one piece's moves at
+   * a time and stops at the first legal one, which nearly always comes from
+   * the first piece tried - far cheaper than building the whole list.
+   */
+  public hasLegalMove(
+    color: PieceColor = this.currentPlayer,
+    kingInCheck?: boolean,
+  ): boolean {
+    if (this.legalMoveCache && this.legalMoveCacheColor === color) {
+      return this.legalMoveCache.length > 0;
+    }
+    const inCheck = kingInCheck ?? this.isKingInCheck(color);
+    const moves: Move[] = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const piece = this.board[row][col];
+        if (!piece || piece.color !== color) continue;
+        moves.length = 0;
+        this.addPieceMoves({ row, col }, piece, moves);
+        for (const move of moves) {
+          if (!this.leavesOwnKingInCheck(move, inCheck)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a pseudo-legal move would leave the mover's own king attacked, which
+   * is the only thing that separates pseudo-legal from legal.
+   *
+   * This is the legality test behind every move list, so it is kept as cheap as
+   * possible: it shifts only the pieces involved, asks whether the king is
+   * attacked, and puts them straight back. It never touches castling rights,
+   * the clocks, the hash or the undo stack the way a full `applyMove` would,
+   * and it leaves the legal move cache alone because the position it restores
+   * is identical.
+   *
+   * A promotion leaves the pawn standing in for the new piece: either one
+   * blocks a line to its own king equally well, and neither can attack it.
+   *
+   * Pass `kingInCheck` when it is already known (it is the same for every move
+   * in a position) to unlock the fast path: when the king is not in check, a
+   * move by any other piece can only expose it by vacating a square on a line
+   * through the king - a pin - so a piece starting off every such line moves
+   * legally without any attack test. En passant is the exception, since it also
+   * empties the captured pawn's square, and always takes the full test.
+   */
+  public leavesOwnKingInCheck(move: Move, kingInCheck?: boolean): boolean {
+    const board = this.board;
+    const { from, to } = move;
+    const piece = board[from.row][from.col];
+    if (!piece) return true;
+    const color = piece.color;
+
+    if (kingInCheck === false && piece.type !== 'king' && !move.enPassant) {
+      const king = this.kingPositions[color];
+      if (!king) return false;
+      const dr = from.row - king.row;
+      const dc = from.col - king.col;
+      if (dr !== 0 && dc !== 0 && dr !== dc && dr !== -dc) return false;
+    }
+
+    const displaced = board[to.row][to.col];
+    // En passant is the one capture whose victim is not on the target square.
+    let epRow = -1;
+    let epCol = -1;
+    let epPawn: Piece | null = null;
+    if (move.enPassant && move.capturedAt) {
+      epRow = move.capturedAt.row;
+      epCol = move.capturedAt.col;
+      epPawn = board[epRow][epCol];
+      board[epRow][epCol] = null;
+    }
+
+    let rookFromCol = -1;
+    let rookToCol = -1;
+    let rook: Piece | null = null;
+    if (move.castling) {
+      rookFromCol = move.castling === 'kingside' ? 7 : 0;
+      rookToCol = move.castling === 'kingside' ? 5 : 3;
+      rook = board[from.row][rookFromCol];
+      board[from.row][rookFromCol] = null;
+      board[from.row][rookToCol] = rook;
+    }
+
+    board[from.row][from.col] = null;
+    board[to.row][to.col] = piece;
+
+    const kingPos = piece.type === 'king' ? to : this.kingPositions[color];
+    const inCheck = kingPos ? this.isSquareAttacked(kingPos, getOppositeColor(color)) : false;
+
+    board[to.row][to.col] = displaced;
+    board[from.row][from.col] = piece;
+    if (move.castling) {
+      board[from.row][rookToCol] = null;
+      board[from.row][rookFromCol] = rook;
+    }
+    if (epPawn) board[epRow][epCol] = epPawn;
+
+    return inCheck;
   }
 
   /** Legal moves for the piece standing on `from`. */
@@ -448,32 +692,166 @@ export class ChessGame {
       for (let col = 0; col < 8; col++) {
         const piece = this.board[row][col];
         if (!piece || piece.color !== color) continue;
+        this.addPieceMoves({ row, col }, piece, moves);
+      }
+    }
+    return moves;
+  }
+
+  private addPieceMoves(from: Position, piece: Piece, moves: Move[]): void {
+    switch (piece.type) {
+      case 'pawn':
+        this.addPawnMoves(from, piece, moves);
+        break;
+      case 'knight':
+        this.addStepMoves(from, piece, KNIGHT_OFFSETS, moves);
+        break;
+      case 'king':
+        this.addStepMoves(from, piece, KING_OFFSETS, moves);
+        this.addCastlingMoves(from, piece, moves);
+        break;
+      case 'rook':
+        this.addSlidingMoves(from, piece, ROOK_DIRECTIONS, moves);
+        break;
+      case 'bishop':
+        this.addSlidingMoves(from, piece, BISHOP_DIRECTIONS, moves);
+        break;
+      case 'queen':
+        this.addSlidingMoves(from, piece, ROOK_DIRECTIONS, moves);
+        this.addSlidingMoves(from, piece, BISHOP_DIRECTIONS, moves);
+        break;
+    }
+  }
+
+  /**
+   * Only the pseudo-legal captures and promotions: exactly the moves
+   * `generatePseudoLegalMoves` returns that capture or promote, in the same
+   * order, without building the quiet moves only to throw them away. This is
+   * what the quiescence search runs on, and it runs at most nodes of the tree.
+   */
+  public generatePseudoLegalCaptures(color: PieceColor): Move[] {
+    const moves: Move[] = [];
+    const board = this.board;
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const piece = board[row][col];
+        if (!piece || piece.color !== color) continue;
         const from = { row, col };
         switch (piece.type) {
           case 'pawn':
-            this.addPawnMoves(from, piece, moves);
+            this.addPawnCaptures(from, piece, moves);
             break;
           case 'knight':
-            this.addStepMoves(from, piece, KNIGHT_OFFSETS, moves);
+            this.addStepCaptures(from, piece, KNIGHT_DR, KNIGHT_DC, moves);
             break;
           case 'king':
-            this.addStepMoves(from, piece, KING_OFFSETS, moves);
-            this.addCastlingMoves(from, piece, moves);
+            this.addStepCaptures(from, piece, KING_DR, KING_DC, moves);
             break;
           case 'rook':
-            this.addSlidingMoves(from, piece, ROOK_DIRECTIONS, moves);
+            this.addSlidingCaptures(from, piece, ROOK_DR, ROOK_DC, moves);
             break;
           case 'bishop':
-            this.addSlidingMoves(from, piece, BISHOP_DIRECTIONS, moves);
+            this.addSlidingCaptures(from, piece, BISHOP_DR, BISHOP_DC, moves);
             break;
           case 'queen':
-            this.addSlidingMoves(from, piece, ROOK_DIRECTIONS, moves);
-            this.addSlidingMoves(from, piece, BISHOP_DIRECTIONS, moves);
+            this.addSlidingCaptures(from, piece, ROOK_DR, ROOK_DC, moves);
+            this.addSlidingCaptures(from, piece, BISHOP_DR, BISHOP_DC, moves);
             break;
         }
       }
     }
     return moves;
+  }
+
+  /** `addPawnMoves` restricted to promotions, captures and en passant. */
+  private addPawnCaptures(from: Position, piece: Piece, moves: Move[]): void {
+    const direction = piece.color === 'white' ? -1 : 1;
+    const promotionRow = piece.color === 'white' ? 0 : 7;
+
+    const pushRow = from.row + direction;
+    if (pushRow < 0 || pushRow > 7) return;
+
+    // A push only counts here when it promotes; a double push never does.
+    if (pushRow === promotionRow && !this.board[pushRow][from.col]) {
+      this.addPawnMove(from, { row: pushRow, col: from.col }, piece, null, promotionRow, moves);
+    }
+
+    for (let side = 0; side < 2; side++) {
+      const col = from.col + (side === 0 ? -1 : 1);
+      if (col < 0 || col > 7) continue;
+      const target = this.board[pushRow][col];
+
+      if (target) {
+        if (target.color !== piece.color) {
+          this.addPawnMove(from, { row: pushRow, col }, piece, target, promotionRow, moves);
+        }
+        continue;
+      }
+
+      if (
+        this.enPassantTarget &&
+        this.enPassantTarget.row === pushRow &&
+        this.enPassantTarget.col === col
+      ) {
+        const capturedAt = { row: from.row, col };
+        const capturedPawn = this.board[capturedAt.row][capturedAt.col];
+        if (capturedPawn?.type === 'pawn' && capturedPawn.color !== piece.color) {
+          moves.push({
+            from,
+            to: { row: pushRow, col },
+            piece,
+            capturedPiece: capturedPawn,
+            capturedAt,
+            enPassant: true,
+          });
+        }
+      }
+    }
+  }
+
+  private addStepCaptures(
+    from: Position,
+    piece: Piece,
+    dRows: readonly number[],
+    dCols: readonly number[],
+    moves: Move[],
+  ): void {
+    for (let i = 0; i < dRows.length; i++) {
+      const row = from.row + dRows[i];
+      const col = from.col + dCols[i];
+      if (row < 0 || row > 7 || col < 0 || col > 7) continue;
+      const target = this.board[row][col];
+      if (!target || target.color === piece.color) continue;
+      const to = { row, col };
+      moves.push({ from, to, piece, capturedPiece: target, capturedAt: to });
+    }
+  }
+
+  private addSlidingCaptures(
+    from: Position,
+    piece: Piece,
+    dRows: readonly number[],
+    dCols: readonly number[],
+    moves: Move[],
+  ): void {
+    for (let d = 0; d < dRows.length; d++) {
+      const dr = dRows[d];
+      const dc = dCols[d];
+      let row = from.row + dr;
+      let col = from.col + dc;
+      while (row >= 0 && row <= 7 && col >= 0 && col <= 7) {
+        const target = this.board[row][col];
+        if (target) {
+          if (target.color !== piece.color) {
+            const to = { row, col };
+            moves.push({ from, to, piece, capturedPiece: target, capturedAt: to });
+          }
+          break;
+        }
+        row += dr;
+        col += dc;
+      }
+    }
   }
 
   private addPawnMoves(from: Position, piece: Piece, moves: Move[]): void {
@@ -495,8 +873,8 @@ export class ChessGame {
       }
     }
 
-    for (const dc of [-1, 1]) {
-      const col = from.col + dc;
+    for (let side = 0; side < 2; side++) {
+      const col = from.col + (side === 0 ? -1 : 1);
       if (col < 0 || col > 7) continue;
       const target = this.board[pushRow][col];
 
@@ -566,11 +944,13 @@ export class ChessGame {
     offsets: Offsets,
     moves: Move[],
   ): void {
-    for (const [dr, dc] of offsets) {
-      const to = { row: from.row + dr, col: from.col + dc };
-      if (!isValidPosition(to)) continue;
-      const target = this.board[to.row][to.col];
+    for (let i = 0; i < offsets.length; i++) {
+      const row = from.row + offsets[i][0];
+      const col = from.col + offsets[i][1];
+      if (row < 0 || row > 7 || col < 0 || col > 7) continue;
+      const target = this.board[row][col];
       if (target && target.color === piece.color) continue;
+      const to = { row, col };
       moves.push({
         from,
         to,
@@ -587,13 +967,18 @@ export class ChessGame {
     directions: Offsets,
     moves: Move[],
   ): void {
-    for (const [dr, dc] of directions) {
-      for (let i = 1; i < 8; i++) {
-        const to = { row: from.row + i * dr, col: from.col + i * dc };
-        if (!isValidPosition(to)) break;
-        const target = this.board[to.row][to.col];
+    for (let d = 0; d < directions.length; d++) {
+      const dr = directions[d][0];
+      const dc = directions[d][1];
+      let row = from.row + dr;
+      let col = from.col + dc;
+      while (row >= 0 && row <= 7 && col >= 0 && col <= 7) {
+        const target = this.board[row][col];
+        const to = { row, col };
         if (!target) {
           moves.push({ from, to, piece });
+          row += dr;
+          col += dc;
           continue;
         }
         if (target.color !== piece.color) {
@@ -740,13 +1125,21 @@ export class ChessGame {
       halfmoveClock: this.halfmoveClock,
       fullmoveNumber: this.fullmoveNumber,
       positionKey: null,
+      hashLo: this.hashLo,
+      hashHi: this.hashHi,
     };
 
-    if (capturedAt) this.board[capturedAt.row][capturedAt.col] = null;
+    if (capturedAt) {
+      if (captured) this.togglePiece(captured, capturedAt.row, capturedAt.col);
+      this.board[capturedAt.row][capturedAt.col] = null;
+    }
+    this.togglePiece(piece, move.from.row, move.from.col);
     this.board[move.from.row][move.from.col] = null;
-    this.board[move.to.row][move.to.col] = move.promotion
+    const landed: Piece = move.promotion
       ? { type: move.promotion, color: piece.color, hasMoved: true }
       : piece;
+    this.board[move.to.row][move.to.col] = landed;
+    this.togglePiece(landed, move.to.row, move.to.col);
     piece.hasMoved = true;
 
     if (move.castling) {
@@ -761,22 +1154,40 @@ export class ChessGame {
         record.rookHadMoved = rook.hasMoved;
         this.board[rookFrom.row][rookFrom.col] = null;
         this.board[rookTo.row][rookTo.col] = rook;
+        this.togglePiece(rook, rookFrom.row, rookFrom.col);
+        this.togglePiece(rook, rookTo.row, rookTo.col);
         rook.hasMoved = true;
       }
     }
 
     if (piece.type === 'king') this.kingPositions[piece.color] = move.to;
 
+    const rightsBefore = castlingIndex(this.castlingRights);
     this.updateCastlingRights(move, piece, captured, capturedAt);
+    const rightsAfter = castlingIndex(this.castlingRights);
+    if (rightsAfter !== rightsBefore) {
+      this.hashLo ^= ZOBRIST.castling.lo[rightsBefore] ^ ZOBRIST.castling.lo[rightsAfter];
+      this.hashHi ^= ZOBRIST.castling.hi[rightsBefore] ^ ZOBRIST.castling.hi[rightsAfter];
+    }
 
+    if (this.enPassantTarget) {
+      this.hashLo ^= ZOBRIST.enPassantFile.lo[this.enPassantTarget.col];
+      this.hashHi ^= ZOBRIST.enPassantFile.hi[this.enPassantTarget.col];
+    }
     this.enPassantTarget =
       piece.type === 'pawn' && Math.abs(move.to.row - move.from.row) === 2
         ? { row: (move.from.row + move.to.row) / 2, col: move.from.col }
         : null;
+    if (this.enPassantTarget) {
+      this.hashLo ^= ZOBRIST.enPassantFile.lo[this.enPassantTarget.col];
+      this.hashHi ^= ZOBRIST.enPassantFile.hi[this.enPassantTarget.col];
+    }
 
     this.halfmoveClock = piece.type === 'pawn' || captured ? 0 : this.halfmoveClock + 1;
     if (this.currentPlayer === 'black') this.fullmoveNumber += 1;
     this.currentPlayer = getOppositeColor(this.currentPlayer);
+    this.hashLo ^= ZOBRIST.side.lo[0];
+    this.hashHi ^= ZOBRIST.side.hi[0];
 
     this.undoStack.push(record);
     this.invalidateCache();
@@ -811,6 +1222,8 @@ export class ChessGame {
     this.halfmoveClock = record.halfmoveClock;
     this.fullmoveNumber = record.fullmoveNumber;
     this.currentPlayer = record.movedPiece.color;
+    this.hashLo = record.hashLo;
+    this.hashHi = record.hashHi;
     this.invalidateCache();
   }
 
@@ -825,7 +1238,19 @@ export class ChessGame {
     captured: Piece | null,
     capturedAt: Position | null,
   ): void {
-    const rights = { ...this.castlingRights };
+    const current = this.castlingRights;
+    // Once both sides have castled or lost their rights - most of any game -
+    // there is nothing left to revoke, so skip the copy entirely.
+    if (
+      !current.whiteKingside &&
+      !current.whiteQueenside &&
+      !current.blackKingside &&
+      !current.blackQueenside
+    ) {
+      return;
+    }
+
+    const rights = { ...current };
 
     if (piece.type === 'king') {
       if (piece.color === 'white') {
@@ -847,7 +1272,16 @@ export class ChessGame {
     if (piece.type === 'rook') revokeCorner(move.from);
     if (captured?.type === 'rook' && capturedAt) revokeCorner(capturedAt);
 
-    this.castlingRights = rights;
+    // The rights are only ever replaced, never edited in place (the undo
+    // record holds on to the old object), so an unchanged set can be shared.
+    if (
+      rights.whiteKingside !== current.whiteKingside ||
+      rights.whiteQueenside !== current.whiteQueenside ||
+      rights.blackKingside !== current.blackKingside ||
+      rights.blackQueenside !== current.blackQueenside
+    ) {
+      this.castlingRights = rights;
+    }
   }
 
   // ------------------------------------------------------------ endings ----
