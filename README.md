@@ -33,8 +33,17 @@ deepening under a wall-clock budget so it always answers promptly:
 
 - **Quiescence search** extends along captures and promotions, so the bot never
   evaluates a position in the middle of a trade and hands you a piece.
-- **Move ordering** by most-valuable-victim / least-valuable-attacker, plus
-  killer moves, which is what makes the pruning effective.
+- **Principal variation search** gives the expected best move the full window
+  and proves every other move no better with a far cheaper zero-width search.
+- **A transposition table**, keyed on an incrementally updated Zobrist hash,
+  remembers what each position was worth so iterative deepening and
+  transpositions never search it twice.
+- **Move ordering** puts the table's best move first, then captures by
+  most-valuable-victim / least-valuable-attacker, then killer moves, then quiet
+  moves by history, which is what makes the pruning effective.
+- **No wasted thinking**: each extra ply costs several times all the shallower
+  ones together, so the bot answers as soon as the next ply could no longer
+  finish within its time budget instead of starting one it would throw away.
 - **Evaluation** combines material, piece-square tables (with a separate king
   table for the endgame), the bishop pair, and doubled, isolated and passed
   pawns.
