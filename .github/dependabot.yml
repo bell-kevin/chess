@@ -15,6 +15,14 @@ updates:
     # Major releases still arrive one package at a time, so a breaking change
     # can be looked at on its own.
     open-pull-requests-limit: 5
+    ignore:
+      # typescript-eslint only works with TypeScript below 6.1, and npm ci
+      # refuses to install anything newer alongside it (which is what broke
+      # the deploy after the 7.0.2 bump). Remove this once typescript-eslint's
+      # peer range allows newer versions: `npm view typescript-eslint
+      # peerDependencies` shows it.
+      - dependency-name: typescript
+        versions: ['>=6.1.0']
 
   - package-ecosystem: github-actions
     directory: /
