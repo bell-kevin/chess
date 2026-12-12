@@ -4,7 +4,8 @@
 
 A chess game against an AI opponent, built with React, TypeScript and Vite.
 
-Play it here: <https://bell-kevin.github.io/chess/>
+Play it here: <https://bell-kevin.github.io/chess/>, or at
+<https://playchessonline.org/>.
 
 ## Rules
 
@@ -129,11 +130,5 @@ The Vite build uses `base: './'`, so the same `dist/` works whether it is served
 from the project path (`/chess/`), a domain root, or a custom domain. To serve
 it from a custom domain, point the DNS at GitHub Pages and set the domain under
 **Settings → Pages**.
-
-Play it here: https://bell-kevin.github.io/chess/
-
-or here:
-
-https://playchessonline.org/
 
 <p align="left"><a href="#readme-top">back to top</a></p>
