@@ -115,6 +115,10 @@ npm run build
 
 ## Deployment
 
+Every pull request is checked by
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml), which runs lint,
+`typecheck`, the test suite and the build.
+
 Every push to `main` builds the app and publishes it to GitHub Pages via
 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which gates the
 deploy on `typecheck` and the test suite. The site then updates on its own; no
