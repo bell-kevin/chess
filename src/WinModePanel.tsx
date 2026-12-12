@@ -1,4 +1,5 @@
 import { Loader2, Target } from 'lucide-react';
+import { Fragment } from 'react';
 import { Move } from './types';
 import { WinHint } from './useChessGame';
 import { getSquareName, PIECE_NAMES } from './utils';
@@ -162,7 +163,21 @@ export const WinModePanel = ({
                 <p className="mt-2 text-xs text-slate-400">
                   <span className="font-semibold uppercase tracking-wider">Then</span>{' '}
                   <span className="font-mono text-slate-300">
-                    {hint.line.slice(1, 6).join(' ')}
+                    {hint.line.slice(1, 6).map((san, index) => {
+                      // The line picks up with the bot's reply, so every other
+                      // move from the first is Black's. Violet is the bot's
+                      // color in the status line too ("Bot to move").
+                      const isBotMove = index % 2 === 0;
+                      return (
+                        <Fragment key={index}>
+                          {index > 0 && ' '}
+                          <span className={isBotMove ? 'text-violet-300' : undefined}>
+                            <span className="sr-only">{isBotMove ? 'bot: ' : 'you: '}</span>
+                            {san}
+                          </span>
+                        </Fragment>
+                      );
+                    })}
                   </span>
                 </p>
               )}

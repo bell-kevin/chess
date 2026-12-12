@@ -72,6 +72,26 @@ describe('win mode panel', () => {
     expect(markup).not.toContain('Winning');
   });
 
+  it("sets the bot's replies apart in the expected line", () => {
+    // A fixed line, so the test does not hang on what the search finds. Both
+    // sides play "bxa6" here, which is exactly why the colors are needed.
+    const hint = {
+      ...hintFor('3r3k/8/8/8/3Q4/8/8/6K1 b - - 0 1'),
+      line: ['bxa6', 'bxa6', 'Nxb6', 'Nxb6', 'Bc5', 'Ra7'],
+    };
+    const markup = panel({ hint });
+
+    const botMoves = [
+      ...markup.matchAll(/class="text-violet-300"><span class="sr-only">bot: <\/span>(\w+)/g),
+    ].map((match) => match[1]);
+    const playerMoves = [
+      ...markup.matchAll(/<span><span class="sr-only">you: <\/span>(\w+)/g),
+    ].map((match) => match[1]);
+
+    expect(botMoves).toEqual(['bxa6', 'Nxb6', 'Ra7']);
+    expect(playerMoves).toEqual(['Nxb6', 'Bc5']);
+  });
+
   it('explains itself while it is off, and shows nothing else', () => {
     const markup = panel({ enabled: false });
 
