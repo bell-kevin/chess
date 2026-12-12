@@ -1,4 +1,4 @@
-import { Difficulty, Position, PromotionPiece } from './types';
+import { Difficulty, Position, PositionHashes, PromotionPiece } from './types';
 
 /** The plain, structured-cloneable shape of a move crossing the worker boundary. */
 export interface BotMove {
@@ -38,6 +38,12 @@ export interface BotRequest {
   difficulty: Difficulty;
   /** Optional override so a slow device can be given a shorter leash. */
   timeBudgetMs?: number;
+  /**
+   * The positions the game went through since its last capture or pawn move,
+   * which a FEN cannot carry. Without them the search cannot see a repetition
+   * coming.
+   */
+  history?: PositionHashes;
 }
 
 export type BotResponse =

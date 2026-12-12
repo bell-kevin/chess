@@ -4,6 +4,7 @@ import { ChessBot } from '../ChessBot';
 import { analysePosition } from '../analysis';
 import { getSquareName, parseSquareName } from '../utils';
 import { Difficulty, Move } from '../types';
+import { repeatsEarlierPosition, shuffleBack } from './helpers';
 
 const sq = (name: string) => {
   const pos = parseSquareName(name);
@@ -173,6 +174,83 @@ describe('bot safety', () => {
   });
 });
 
+describe('won endgames', () => {
+  /**
+   * The bot takes Black, as it does in the app, and the defender plays the
+   * bare king as well as it can. Both used to end in threefold repetition: the
+   * search could not see a repetition coming, and nothing in the evaluation
+   * said how to make progress against a lone king.
+   */
+  const playOut = (fen: string) => {
+    const game = new ChessGame(fen);
+    const attacker = new ChessBot('very-hard', { random: fixedRandom(0) });
+    const defender = new ChessBot('hard', { random: fixedRandom(0) });
+    for (let ply = 0; ply < 100 && !game.getGameState().gameOver; ply++) {
+      const bot = game.getCurrentPlayer() === 'black' ? attacker : defender;
+      const move = bot.findBestMove(game);
+      expect(move, `no move at ply ${ply}`).not.toBeNull();
+      game.makeMove(move!.from, move!.to, move!.promotion);
+    }
+    return game.getGameState();
+  };
+
+  it('mates with king and queen against a bare king', () => {
+    const state = playOut('8/8/8/8/3k4/8/8/q3K3 w - - 0 1');
+    expect(state.result).toBe('checkmate');
+    expect(state.winner).toBe('black');
+  });
+
+  it('mates with king and rook against a bare king', () => {
+    const state = playOut('8/8/8/3k4/8/8/8/r3K3 w - - 0 1');
+    expect(state.result).toBe('checkmate');
+    expect(state.winner).toBe('black');
+  });
+});
+
+describe('repetition', () => {
+  // King and rook against king, Black to move and winning.
+  const WINNING = '8/8/8/3k4/8/8/4K3/r7 b - - 0 1';
+
+  it('steers clear of a repetition when it is winning', () => {
+    const bot = new ChessBot('very-hard', { random: fixedRandom(0) });
+    const fresh = bot.findBestMove(new ChessGame(WINNING))!;
+
+    // Back to the same position, but now its favourite move repeats one.
+    const game = new ChessGame(WINNING);
+    shuffleBack(game, fresh);
+    const move = bot.findBestMove(game)!;
+    expect(describeMove(move)).not.toBe(describeMove(fresh));
+
+    game.makeMove(move.from, move.to, move.promotion);
+    expect(repeatsEarlierPosition(game)).toBe(false);
+  });
+
+  it('sees a repetition only through the history it is given', () => {
+    const bot = new ChessBot('very-hard', { random: fixedRandom(0) });
+    const fresh = bot.findBestMove(new ChessGame(WINNING))!;
+    const game = new ChessGame(WINNING);
+    shuffleBack(game, fresh);
+
+    // This is the worker's view: a FEN, which carries no history, plus the
+    // history sent alongside it.
+    const rebuilt = new ChessGame(game.toFEN(), { trackRepetition: false });
+    expect(describeMove(bot.findBestMove(rebuilt))).toBe(describeMove(fresh));
+    expect(
+      describeMove(bot.findBestMove(rebuilt, undefined, game.getRepetitionHistory())),
+    ).not.toBe(describeMove(fresh));
+  });
+
+  it('gives win mode a hint that does not repeat the position', () => {
+    const fresh = new ChessBot('very-hard').analyse(new ChessGame(WINNING))!;
+    const game = new ChessGame(WINNING);
+    shuffleBack(game, fresh.move);
+
+    const hint = analysePosition(game.toFEN(), undefined, game.getRepetitionHistory())!;
+    expect(describeMove(hint.move as Move)).not.toBe(describeMove(fresh.move));
+    expect(hint.score).toBeGreaterThan(400);
+  });
+});
+
 describe('analysis', () => {
   it('reports a mate in one as a mate in one', () => {
     const game = new ChessGame('6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1');
@@ -295,5 +373,30 @@ describe('evaluation', () => {
   it('is level in the starting position', () => {
     const bot = new ChessBot('medium');
     expect(bot.evaluate('white', new ChessGame(STARTING_FEN))).toBe(0);
+  });
+
+  // b1 and g1 score the same on the king's own table, so only mop-up can tell
+  // the two apart: from g1 the white king is far closer to the bare king.
+  it('rewards bringing the king up against a bare king', () => {
+    const bot = new ChessBot('medium');
+    const far = bot.evaluate('white', new ChessGame('7k/8/8/8/8/8/8/RK6 w - - 0 1'));
+    const near = bot.evaluate('white', new ChessGame('7k/8/8/8/8/8/8/R5K1 w - - 0 1'));
+    expect(near).toBeGreaterThan(far);
+  });
+
+  // d7 and c2 also score the same on the king's table, and both are six steps
+  // from the black king on g4, but c2 is a step further from the centre.
+  it('rewards pushing a bare king towards the edge', () => {
+    const bot = new ChessBot('medium');
+    const nearer = bot.evaluate('black', new ChessGame('7r/3K4/8/8/6k1/8/8/8 w - - 0 1'));
+    const further = bot.evaluate('black', new ChessGame('7r/8/8/8/6k1/8/2K5/8 w - - 0 1'));
+    expect(further).toBeGreaterThan(nearer);
+  });
+
+  it('leaves a bare king alone when only pawns are left to win with', () => {
+    const bot = new ChessBot('medium');
+    const far = bot.evaluate('white', new ChessGame('7k/8/8/8/8/8/P7/1K6 w - - 0 1'));
+    const near = bot.evaluate('white', new ChessGame('7k/8/8/8/8/8/P7/6K1 w - - 0 1'));
+    expect(near).toBe(far);
   });
 });

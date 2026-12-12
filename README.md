@@ -46,7 +46,13 @@ deepening under a wall-clock budget so it always answers promptly:
   finish within its time budget instead of starting one it would throw away.
 - **Evaluation** combines material, piece-square tables (with a separate king
   table for the endgame), the bishop pair, and doubled, isolated and passed
-  pawns.
+  pawns. Against a bare king it also rewards driving that king to the edge and
+  bringing its own king up, which is how it finishes off king and queen or king
+  and rook against a lone king instead of wandering until the game is drawn.
+- **Repetition**: the bot is sent the positions the game has already been
+  through since the last capture or pawn move, and scores any move back into
+  one as a draw. So it never repeats its way out of a won game, and it will
+  take a repetition when it is the one losing.
 - **Mate scores** fold in the distance to mate, so the bot prefers the quickest
   win and the most stubborn defence.
 
