@@ -195,6 +195,121 @@ export class ChessGame {
 
   // ---------------------------------------------------------------- FEN ----
 
+  /**
+   * Checks a FEN before it is played from, and says what is wrong with it in
+   * words a player can act on, or returns `null` if it is a position a game
+   * can start from. The constructor itself is lenient, since it only ever sees
+   * FENs this engine wrote; this is for ones a person pasted in.
+   *
+   * Beyond the format, a position is refused if it could never arise in a
+   * game in a way that would break the rules engine: a missing or extra king,
+   * a pawn on the first or last rank, castling rights without the king and
+   * rook at home, an en passant square with no pawn that could just have
+   * double-stepped past it, or the side that has just moved left in check.
+   */
+  public static validateFEN(fen: string): string | null {
+    const fields = fen.trim().split(/\s+/);
+    if (fields.length < 4 || fields.length > 6) {
+      return 'A FEN has six parts separated by spaces: the pieces, the side to move, castling rights, the en passant square and the two move counters.';
+    }
+    const [placement, active, castling, enPassant, halfmove, fullmove] = fields;
+
+    const ranks = placement.split('/');
+    if (ranks.length !== 8) return 'The pieces need eight ranks, separated by slashes.';
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < 8; i++) {
+      let squares = 0;
+      for (const char of ranks[i]) {
+        if (char >= '1' && char <= '8') {
+          squares += Number(char);
+        } else if ('pnbrqkPNBRQK'.includes(char)) {
+          squares += 1;
+          counts[char] = (counts[char] ?? 0) + 1;
+          if ((char === 'p' || char === 'P') && (i === 0 || i === 7)) {
+            return 'A pawn cannot stand on the first or last rank.';
+          }
+        } else {
+          return `"${char}" is not a piece. Use KQRBNP for White and kqrbnp for Black.`;
+        }
+      }
+      if (squares !== 8) return `Rank ${8 - i} has ${squares} squares instead of eight.`;
+    }
+    if (counts.K !== 1 || counts.k !== 1) return 'Each side needs exactly one king.';
+    for (const [side, pieces] of [['White', 'PNBRQK'], ['Black', 'pnbrqk']] as const) {
+      const total = [...pieces].reduce((sum, piece) => sum + (counts[piece] ?? 0), 0);
+      const pawns = counts[pieces[0]] ?? 0;
+      if (pawns > 8 || total > 16) return `${side} has more pieces than a game can have.`;
+    }
+
+    if (active !== 'w' && active !== 'b') return 'The side to move must be w or b.';
+
+    if (castling !== '-' && !/^K?Q?k?q?$/.test(castling)) {
+      return 'Castling rights must be - or some of KQkq, in that order.';
+    }
+    const at = (square: string) => {
+      const pos = parseSquareName(square);
+      const rank = ranks[pos!.row];
+      let col = 0;
+      for (const char of rank) {
+        if (char >= '1' && char <= '8') {
+          col += Number(char);
+        } else {
+          if (col === pos!.col) return char;
+          col += 1;
+        }
+        if (col > pos!.col) return null;
+      }
+      return null;
+    };
+    const castlingNeeds: Record<string, [string, string, string]> = {
+      K: ['e1', 'h1', 'White kingside'],
+      Q: ['e1', 'a1', 'White queenside'],
+      k: ['e8', 'h8', 'Black kingside'],
+      q: ['e8', 'a8', 'Black queenside'],
+    };
+    for (const right of castling === '-' ? [] : [...castling]) {
+      const [kingSquare, rookSquare, name] = castlingNeeds[right];
+      const white = right === right.toUpperCase();
+      if (at(kingSquare) !== (white ? 'K' : 'k') || at(rookSquare) !== (white ? 'R' : 'r')) {
+        return `${name} castling needs the king on ${kingSquare} and a rook on ${rookSquare}.`;
+      }
+    }
+
+    if (enPassant !== '-') {
+      const square = parseSquareName(enPassant);
+      const rank = active === 'w' ? 6 : 3;
+      if (!square || 8 - square.row !== rank) {
+        return `The en passant square must be - or a square on rank ${rank}.`;
+      }
+      // The pawn that just double-stepped stands one square past it, and the
+      // square it set off from and the one it skipped are both empty.
+      const file = enPassant[0];
+      const pawnSquare = `${file}${active === 'w' ? 5 : 4}`;
+      const startSquare = `${file}${active === 'w' ? 7 : 2}`;
+      if (
+        at(pawnSquare) !== (active === 'w' ? 'p' : 'P') ||
+        at(enPassant) !== null ||
+        at(startSquare) !== null
+      ) {
+        return `En passant on ${enPassant} needs a pawn that has just moved two squares past it.`;
+      }
+    }
+
+    for (const [counter, name] of [[halfmove, 'halfmove clock'], [fullmove, 'move number']]) {
+      if (counter !== undefined && !/^\d+$/.test(counter)) {
+        return `The ${name} must be a whole number.`;
+      }
+    }
+    if (fullmove !== undefined && Number(fullmove) < 1) return 'The move number starts at 1.';
+
+    const game = new ChessGame(fen, { trackRepetition: false });
+    const justMoved: PieceColor = active === 'w' ? 'black' : 'white';
+    if (game.isKingInCheck(justMoved)) {
+      return `${justMoved === 'white' ? 'White' : 'Black'} is in check but it is not their move, which cannot happen in a game.`;
+    }
+    return null;
+  }
+
   private static parseFEN(fen: string): {
     board: Board;
     currentPlayer: PieceColor;

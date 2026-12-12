@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChessGame } from './ChessGame';
+import { ChessGame, STARTING_FEN } from './ChessGame';
 import { BotAnalysis } from './botProtocol';
 import { BotRunner, createBotRunner } from './botRunner';
+import { loadSavedGame, saveGame, toCoordinate } from './savedGame';
 import {
   Difficulty,
   GameState,
@@ -51,6 +52,12 @@ export interface ChessGameController {
   difficulty: Difficulty;
   /** The side the player has; the bot plays the other. */
   playerColor: PieceColor;
+  /** Where the current game began: the standard position, or a loaded FEN. */
+  startFen: string;
+  /** The position on the board now, as FEN. */
+  fen: string;
+  /** True when this game was carried over from an earlier visit. */
+  resumed: boolean;
   canUndo: boolean;
   /** Whether the winning move is being shown to the player. */
   winMode: boolean;
@@ -66,6 +73,11 @@ export interface ChessGameController {
   cancelPromotion: () => void;
   setDifficulty: (difficulty: Difficulty) => void;
   newGame: (settings?: NewGameSettings) => void;
+  /**
+   * Starts a game from a FEN, with the player on `playerColor`. Returns what is
+   * wrong with the FEN if it cannot be played from, or `null` once loaded.
+   */
+  loadPosition: (fen: string, playerColor: PieceColor) => string | null;
   undo: () => void;
 }
 
@@ -97,20 +109,25 @@ const toHint = (game: ChessGame, analysis: BotAnalysis): WinHint | null => {
   };
 };
 
-export const useChessGame = (
-  initialDifficulty: Difficulty = 'medium',
-): ChessGameController => {
-  const [game] = useState(() => new ChessGame());
+export const useChessGame = (): ChessGameController => {
+  // Picks up the game saved on the last visit, if there is a usable one.
+  const [resumed] = useState(() => loadSavedGame());
+  const [game] = useState(() => resumed?.game ?? new ChessGame());
+  const [startFen, setStartFen] = useState(resumed?.saved.startFen ?? STARTING_FEN);
 
   const [state, setState] = useState<GameState>(() => game.getGameState());
   const [selected, setSelected] = useState<Position | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(
     null,
   );
-  const [difficulty, setDifficultyState] = useState<Difficulty>(initialDifficulty);
-  const [playerColor, setPlayerColor] = useState<PieceColor>('white');
+  const [difficulty, setDifficultyState] = useState<Difficulty>(
+    resumed?.saved.difficulty ?? 'medium',
+  );
+  const [playerColor, setPlayerColor] = useState<PieceColor>(
+    resumed?.saved.playerColor ?? 'white',
+  );
   const botColor = getOppositeColor(playerColor);
-  const [winMode, setWinMode] = useState(false);
+  const [winMode, setWinMode] = useState(resumed?.saved.winMode ?? false);
   /**
    * A hint together with the state it was searched for. Holding the two
    * together is what lets `hint` below be derived rather than cleared by hand:
@@ -255,6 +272,7 @@ export const useChessGame = (
       invalidateSearch();
       if (settings.playerColor) setPlayerColor(settings.playerColor);
       if (settings.difficulty) setDifficultyState(settings.difficulty);
+      setStartFen(STARTING_FEN);
       game.reset();
       setSelected(null);
       setPendingPromotion(null);
@@ -262,6 +280,37 @@ export const useChessGame = (
     },
     [game, invalidateSearch, sync],
   );
+
+  const loadPosition = useCallback(
+    (fen: string, color: PieceColor): string | null => {
+      const problem = ChessGame.validateFEN(fen);
+      if (problem) return problem;
+      invalidateSearch();
+      // Stored as this engine writes it, with both move counters filled in.
+      const start = new ChessGame(fen, { trackRepetition: false }).toFEN();
+      setPlayerColor(color);
+      setStartFen(start);
+      game.reset(start);
+      setSelected(null);
+      setPendingPromotion(null);
+      sync();
+      return null;
+    },
+    [game, invalidateSearch, sync],
+  );
+
+  // Every change is saved as it happens, so closing the tab or reloading the
+  // page never loses the game.
+  useEffect(() => {
+    saveGame({
+      version: 1,
+      startFen,
+      moves: state.moveHistory.map(toCoordinate),
+      playerColor,
+      difficulty,
+      winMode,
+    });
+  }, [difficulty, playerColor, startFen, state, winMode]);
 
   /** Whether the player has a move of their own on the board to take back. */
   const hasPlayerMove = state.moveHistory.some((move) => move.piece.color === playerColor);
@@ -361,6 +410,9 @@ export const useChessGame = (
     isThinking,
     difficulty,
     playerColor,
+    startFen,
+    fen: game.toFEN(),
+    resumed: resumed !== null,
     canUndo: hasPlayerMove && !isThinking,
     winMode,
     hint,
@@ -372,6 +424,7 @@ export const useChessGame = (
     cancelPromotion,
     setDifficulty,
     newGame,
+    loadPosition,
     undo,
   };
 };

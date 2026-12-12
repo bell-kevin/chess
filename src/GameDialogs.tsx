@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react';
-import { Shuffle } from 'lucide-react';
+import { Check, Copy, Download, Shuffle } from 'lucide-react';
 import { DIFFICULTIES } from './difficulties';
 import { NewGameSettings } from './useChessGame';
 import { pieceImage } from './pieces';
@@ -179,6 +179,218 @@ export const NewGameDialog = ({
         className="mt-5 w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-500"
       >
         Start game
+      </button>
+      <button type="button" onClick={onClose} className={`mt-2 ${SECONDARY_BUTTON}`}>
+        Cancel
+      </button>
+    </Modal>
+  );
+};
+
+/**
+ * Copies text to the clipboard, reporting whether it worked. The clipboard is
+ * unavailable on plain http and in some embedded browsers; the dialogs below
+ * also show the text, so it can always be copied by hand.
+ */
+const copyText = async (text: string): Promise<boolean> => {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const ACTION_BUTTON =
+  'flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition';
+
+/** A copy button that says so when it has worked. */
+const CopyButton = ({ text, label }: { text: string; label: string }) => {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <button
+      type="button"
+      onClick={async () => setCopied(await copyText(text))}
+      className={`${ACTION_BUTTON} bg-sky-600 text-white hover:bg-sky-500`}
+    >
+      {copied ? (
+        <Check className="h-4 w-4" aria-hidden="true" />
+      ) : (
+        <Copy className="h-4 w-4" aria-hidden="true" />
+      )}
+      <span aria-live="polite">{copied ? 'Copied' : label}</span>
+    </button>
+  );
+};
+
+interface ExportDialogProps {
+  pgn: string;
+  fen: string;
+  /** What a downloaded PGN file is called. */
+  fileName: string;
+  onClose: () => void;
+}
+
+/**
+ * The game as PGN, to paste into Lichess, Chess.com or any chess program for
+ * analysis, and the current position as FEN.
+ */
+export const ExportDialog = ({ pgn, fen, fileName, onClose }: ExportDialogProps) => {
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([pgn], { type: 'application/x-chess-pgn' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Modal labelledBy="export-heading" onClose={onClose}>
+      <h2 id="export-heading" className="mb-1 text-center text-xl font-bold text-slate-100">
+        Export game
+      </h2>
+      <p className="mb-4 text-center text-sm text-slate-400">
+        Paste the PGN into any chess site or program to analyse the game.
+      </p>
+
+      <label htmlFor="export-pgn" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-400">
+        PGN
+      </label>
+      <textarea
+        id="export-pgn"
+        readOnly
+        value={pgn}
+        rows={8}
+        onFocus={(event) => event.currentTarget.select()}
+        className="w-full resize-none rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-slate-200"
+      />
+      <div className="mt-2 flex gap-2">
+        <CopyButton text={pgn} label="Copy PGN" />
+        <button
+          type="button"
+          onClick={download}
+          className={`${ACTION_BUTTON} bg-slate-700 text-slate-100 hover:bg-slate-600`}
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Download
+        </button>
+      </div>
+
+      <label htmlFor="export-fen" className="mb-1 mt-5 block text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Current position (FEN)
+      </label>
+      <input
+        id="export-fen"
+        readOnly
+        value={fen}
+        onFocus={(event) => event.currentTarget.select()}
+        className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-slate-200"
+      />
+      <div className="mt-2 flex">
+        <CopyButton text={fen} label="Copy FEN" />
+      </div>
+
+      <button type="button" onClick={onClose} className={`mt-4 ${SECONDARY_BUTTON}`}>
+        Close
+      </button>
+    </Modal>
+  );
+};
+
+type SideChoice = PieceColor | 'to-move';
+
+const SIDE_CHOICES: { value: SideChoice; label: string }[] = [
+  { value: 'to-move', label: 'Side to move' },
+  { value: 'white', label: 'White' },
+  { value: 'black', label: 'Black' },
+];
+
+interface LoadPositionDialogProps {
+  /** Starts the game, or returns what is wrong with the FEN. */
+  onLoad: (fen: string, playerColor: PieceColor) => string | null;
+  onClose: () => void;
+}
+
+/** Starts a new game from any position, given as FEN. */
+export const LoadPositionDialog = ({ onLoad, onClose }: LoadPositionDialogProps) => {
+  const [fen, setFen] = useState('');
+  const [side, setSide] = useState<SideChoice>('to-move');
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    const toMove: PieceColor = fen.trim().split(/\s+/)[1] === 'b' ? 'black' : 'white';
+    const problem = onLoad(fen, side === 'to-move' ? toMove : side);
+    setError(problem);
+  };
+
+  return (
+    <Modal labelledBy="load-heading" onClose={onClose}>
+      <h2 id="load-heading" className="mb-1 text-center text-xl font-bold text-slate-100">
+        Play from a position
+      </h2>
+      <p className="mb-4 text-center text-sm text-slate-400">
+        Paste a FEN to start a new game from it against the bot.
+      </p>
+
+      <label htmlFor="load-fen" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-400">
+        FEN
+      </label>
+      <textarea
+        id="load-fen"
+        value={fen}
+        rows={3}
+        autoFocus
+        spellCheck={false}
+        placeholder="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+        onChange={(event) => {
+          setFen(event.target.value);
+          setError(null);
+        }}
+        aria-invalid={error !== null}
+        aria-describedby={error ? 'load-error' : undefined}
+        className="w-full resize-none rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-slate-200 placeholder:text-slate-600"
+      />
+      {error && (
+        <p id="load-error" role="alert" className="mt-2 text-sm text-rose-300">
+          {error}
+        </p>
+      )}
+
+      <h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Play as
+      </h3>
+      <div className="grid grid-cols-3 gap-2" role="group" aria-label="Play as">
+        {SIDE_CHOICES.map((choice) => (
+          <button
+            key={choice.value}
+            type="button"
+            onClick={() => setSide(choice.value)}
+            aria-pressed={side === choice.value}
+            className={`rounded-lg border-2 px-2 py-2 text-sm font-semibold transition ${
+              side === choice.value
+                ? 'border-sky-500 bg-sky-500/15'
+                : 'border-slate-700 bg-slate-900/40 hover:border-sky-400 hover:bg-slate-700/60'
+            }`}
+          >
+            {choice.label}
+          </button>
+        ))}
+      </div>
+
+      <button
+        type="button"
+        onClick={load}
+        disabled={fen.trim() === ''}
+        className="mt-5 w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Start from this position
       </button>
       <button type="button" onClick={onClose} className={`mt-2 ${SECONDARY_BUTTON}`}>
         Cancel

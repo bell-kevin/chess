@@ -2,6 +2,8 @@ import { useState } from 'react';
 import {
   AlertCircle,
   Crown,
+  FileDown,
+  FileUp,
   Handshake,
   Loader2,
   RotateCcw,
@@ -11,7 +13,13 @@ import {
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
 import { difficultyLabel } from './difficulties';
-import { DifficultyDialog, NewGameDialog } from './GameDialogs';
+import {
+  DifficultyDialog,
+  ExportDialog,
+  LoadPositionDialog,
+  NewGameDialog,
+} from './GameDialogs';
+import { pgnResult, toPGN } from './pgn';
 import { PromotionDialog } from './PromotionDialog';
 import { CapturedPieces, MoveHistory } from './GamePanels';
 import { WinModePanel } from './WinModePanel';
@@ -29,7 +37,7 @@ const RESULT_TEXT: Record<string, string> = {
 };
 
 function App() {
-  const controller = useChessGame('medium');
+  const controller = useChessGame();
   const {
     state,
     selected,
@@ -49,11 +57,20 @@ function App() {
     cancelPromotion,
     setDifficulty,
     newGame,
+    loadPosition,
+    startFen,
+    fen,
+    resumed,
     undo,
   } = controller;
 
-  /** At most one of these is open at a time; a new game is set up first. */
-  const [dialog, setDialog] = useState<'new-game' | 'difficulty' | null>('new-game');
+  /**
+   * At most one of these is open at a time. A first visit starts by setting up
+   * a game; a returning one carries straight on with the game it left.
+   */
+  const [dialog, setDialog] = useState<
+    'new-game' | 'difficulty' | 'export' | 'load-position' | null
+  >(() => (resumed ? null : 'new-game'));
   const [resultDismissed, setResultDismissed] = useState(false);
 
   // A dismissed result banner must reappear when the next game ends, so the
@@ -108,6 +125,33 @@ function App() {
   };
 
   const activeLabel = difficultyLabel(difficulty);
+
+  /** Starts a game from a pasted FEN; any problem with it is shown in the dialog. */
+  const startFromPosition = (fen: string, color: typeof playerColor) => {
+    const problem = loadPosition(fen, color);
+    if (problem === null) {
+      setResultDismissed(false);
+      setDialog(null);
+    }
+    return problem;
+  };
+
+  const exportGame = () => {
+    const bot = `Chess Master (${activeLabel})`;
+    const today = new Date();
+    return {
+      pgn: toPGN({
+        startFen,
+        moves: state.moveHistory,
+        result: pgnResult(state),
+        white: playerColor === 'white' ? 'Player' : bot,
+        black: playerColor === 'black' ? 'Player' : bot,
+        date: today,
+        site: `${window.location.origin}${window.location.pathname}`,
+      }),
+      fileName: `chess-${today.toISOString().slice(0, 10)}.pgn`,
+    };
+  };
 
   return (
     <div className="min-h-dvh bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-slate-100">
@@ -202,6 +246,24 @@ function App() {
             />
           </div>
           <MoveHistory moveHistory={state.moveHistory} />
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => setDialog('export')}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
+            >
+              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+              Export PGN
+            </button>
+            <button
+              type="button"
+              onClick={() => setDialog('load-position')}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
+            >
+              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              Load FEN
+            </button>
+          </div>
           <dl className="mt-4 space-y-1 border-t border-slate-700 pt-3 text-xs text-slate-400">
             <div className="flex justify-between">
               <dt>Difficulty</dt>
@@ -242,6 +304,18 @@ function App() {
           onSelect={chooseDifficulty}
           onClose={() => setDialog(null)}
         />
+      )}
+
+      {dialog === 'export' && (
+        <ExportDialog
+          {...exportGame()}
+          fen={fen}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog === 'load-position' && (
+        <LoadPositionDialog onLoad={startFromPosition} onClose={() => setDialog(null)} />
       )}
 
       {state.gameOver && !resultDismissed && dialog === null && (
