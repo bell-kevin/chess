@@ -51,6 +51,7 @@ function App() {
     isHinting,
     setWinMode,
     selectSquare,
+    movePiece,
     completePromotion,
     cancelPromotion,
     setDifficulty,
@@ -151,7 +152,9 @@ function App() {
             candidateMoves={candidateMoves}
             disabled={state.gameOver || isThinking || pendingPromotion !== null}
             hint={hint && { from: hint.move.from, to: hint.move.to }}
+            movableColor={playerColor}
             onSquareClick={selectSquare}
+            onDrop={movePiece}
           />
 
           {/*

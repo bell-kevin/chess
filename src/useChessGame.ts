@@ -46,6 +46,8 @@ export interface ChessGameController {
   isHinting: boolean;
   setWinMode: (on: boolean) => void;
   selectSquare: (position: Position) => void;
+  /** Plays a piece dragged from `from` and dropped on `to`, if that is legal. */
+  movePiece: (from: Position, to: Position) => void;
   completePromotion: (piece: PromotionPiece) => void;
   cancelPromotion: () => void;
   setDifficulty: (difficulty: Difficulty) => void;
@@ -161,41 +163,58 @@ export const useChessGame = (
   const isHintCurrent = hintResult?.position === state;
   const hint = showsHint && isHintCurrent ? hintResult.hint : null;
 
+  const canMove = !state.gameOver && !pendingPromotion && state.currentPlayer === PLAYER_COLOR;
+
+  /**
+   * Plays the player's move from `from` to `to` if it is legal, and reports
+   * whether it was. A promotion is held until the player picks a piece.
+   */
+  const tryMove = useCallback(
+    (from: Position, to: Position): boolean => {
+      const move = game
+        .getLegalMovesFrom(from)
+        .find((candidate) => isSamePosition(candidate.to, to));
+      if (!move || move.piece.color !== PLAYER_COLOR) return false;
+
+      setSelected(null);
+      if (move.promotion) {
+        setPendingPromotion({ from, to });
+        return true;
+      }
+      game.makeMove(move.from, move.to);
+      sync();
+      return true;
+    },
+    [game, sync],
+  );
+
   const selectSquare = useCallback(
     (position: Position) => {
-      if (state.gameOver || pendingPromotion) return;
-      if (state.currentPlayer !== PLAYER_COLOR) return;
-
-      const piece = game.getPieceAt(position);
+      if (!canMove) return;
 
       if (selected) {
         if (isSamePosition(selected, position)) {
           setSelected(null);
           return;
         }
-
-        const move = game
-          .getLegalMovesFrom(selected)
-          .find((candidate) => isSamePosition(candidate.to, position));
-
-        if (move) {
-          if (move.promotion) {
-            // Hold the move until the player has picked a piece.
-            setPendingPromotion({ from: selected, to: position });
-            setSelected(null);
-            return;
-          }
-          game.makeMove(move.from, move.to);
-          setSelected(null);
-          sync();
-          return;
-        }
+        if (tryMove(selected, position)) return;
       }
 
       // Selecting one of your own pieces always re-targets, even mid-selection.
+      const piece = game.getPieceAt(position);
       setSelected(piece && piece.color === PLAYER_COLOR ? position : null);
     },
-    [game, pendingPromotion, selected, state.currentPlayer, state.gameOver, sync],
+    [canMove, game, selected, tryMove],
+  );
+
+  const movePiece = useCallback(
+    (from: Position, to: Position) => {
+      if (!canMove) return;
+      // A drop that is not a legal move puts the piece back, still selected,
+      // so its moves stay on show for another try.
+      if (!tryMove(from, to)) setSelected(from);
+    },
+    [canMove, tryMove],
   );
 
   const completePromotion = useCallback(
@@ -322,6 +341,7 @@ export const useChessGame = (
     isHinting: showsHint && !isHintCurrent,
     setWinMode,
     selectSquare,
+    movePiece,
     completePromotion,
     cancelPromotion,
     setDifficulty,
