@@ -2,7 +2,19 @@ import { analysePosition } from './analysis';
 import { ChessBot } from './ChessBot';
 import { ChessGame } from './ChessGame';
 import { BotAnalysis, BotMove, BotRequest, BotResponse } from './botProtocol';
-import { Difficulty } from './types';
+import { Difficulty, PositionHashes } from './types';
+
+/** What either kind of request can carry besides the position itself. */
+export interface SearchOptions {
+  /** Overrides the search's own time budget, in milliseconds. */
+  timeBudgetMs?: number;
+  /**
+   * The game's positions since its last capture or pawn move, from
+   * `ChessGame.getRepetitionHistory`. A FEN cannot carry them, and without
+   * them the search cannot see a repetition coming.
+   */
+  history?: PositionHashes;
+}
 
 export interface BotRunner {
   /**
@@ -14,14 +26,14 @@ export interface BotRunner {
   requestMove(
     fen: string,
     difficulty: Difficulty,
-    timeBudgetMs?: number,
+    options?: SearchOptions,
   ): Promise<BotMove | null>;
   /**
    * Resolves with the strongest move in the position and what the search made
    * of it - win mode's hint. Superseded requests resolve to `null` exactly as
    * `requestMove` does.
    */
-  requestAnalysis(fen: string, timeBudgetMs?: number): Promise<BotAnalysis | null>;
+  requestAnalysis(fen: string, options?: SearchOptions): Promise<BotAnalysis | null>;
   dispose(): void;
 }
 
@@ -82,16 +94,17 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
    * stranded by a worker that has failed.
    */
   const runLocally = (request: BotRequest): BotResult => {
-    const { id, kind, fen, difficulty, timeBudgetMs } = request;
+    const { id, kind, fen, difficulty, timeBudgetMs, history } = request;
 
     let result: BotResult;
     if (kind === 'analyse') {
-      result = analysePosition(fen, timeBudgetMs);
+      result = analysePosition(fen, timeBudgetMs, history);
     } else {
       localBot.setDifficulty(difficulty);
       const move = localBot.findBestMove(
         new ChessGame(fen, { trackRepetition: false }),
         timeBudgetMs,
+        history,
       );
       result = move ? { from: move.from, to: move.to, promotion: move.promotion } : null;
     }
@@ -190,20 +203,20 @@ export const createBotRunner = (): BotRunner => {
   const hints = createChannel({ restartWhenSuperseded: true });
 
   return {
-    requestMove(fen, difficulty, timeBudgetMs) {
-      return moves.send({ kind: 'move', fen, difficulty, timeBudgetMs }) as Promise<
+    requestMove(fen, difficulty, options = {}) {
+      return moves.send({ kind: 'move', fen, difficulty, ...options }) as Promise<
         BotMove | null
       >;
     },
 
-    requestAnalysis(fen, timeBudgetMs) {
+    requestAnalysis(fen, options = {}) {
       // The difficulty is carried for the shape of the request only: a hint is
       // always searched at full strength.
       return hints.send({
         kind: 'analyse',
         fen,
         difficulty: 'very-hard',
-        timeBudgetMs,
+        ...options,
       }) as Promise<BotAnalysis | null>;
     },
 

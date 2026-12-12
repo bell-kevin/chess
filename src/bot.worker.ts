@@ -7,20 +7,20 @@ import { BotRequest, BotResponse } from './botProtocol';
 const bot = new ChessBot('medium');
 
 self.onmessage = (event: MessageEvent<BotRequest>) => {
-  const { id, kind, fen, difficulty, timeBudgetMs } = event.data;
+  const { id, kind, fen, difficulty, timeBudgetMs, history } = event.data;
   const respond = (response: BotResponse) => {
     (self as DedicatedWorkerGlobalScope).postMessage(response);
   };
 
   try {
     if (kind === 'analyse') {
-      respond({ id, kind, analysis: analysePosition(fen, timeBudgetMs) });
+      respond({ id, kind, analysis: analysePosition(fen, timeBudgetMs, history) });
       return;
     }
 
     bot.setDifficulty(difficulty);
     const game = new ChessGame(fen, { trackRepetition: false });
-    const move = bot.findBestMove(game, timeBudgetMs);
+    const move = bot.findBestMove(game, timeBudgetMs, history);
     respond({
       id,
       kind,

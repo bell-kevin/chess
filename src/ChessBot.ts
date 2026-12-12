@@ -1,5 +1,5 @@
 import { ChessGame } from './ChessGame';
-import { Difficulty, Move, PieceColor, PieceType } from './types';
+import { Difficulty, Move, PieceColor, PieceType, PositionHashes } from './types';
 import { PIECE_VALUES } from './utils';
 
 /** Any score at or beyond this magnitude is a forced mate, not an evaluation. */
@@ -126,6 +126,21 @@ const KING_ENDGAME_PST: number[][] = [
   [-50, -30, -30, -30, -30, -30, -30, -50],
 ];
 
+/**
+ * How far along the stronger side is in mating a bare king: ten points for each
+ * step the bare king has been pushed from the centre, since mate only happens
+ * at the edge, and four for each step closer the attacking king has come,
+ * since it has to help. Squares are numbered `row * 8 + col`.
+ */
+const mopUpBonus = (bareKing: number, attackingKing: number): number => {
+  const row = bareKing >> 3;
+  const col = bareKing & 7;
+  const fromCentre = Math.max(3 - row, row - 4) + Math.max(3 - col, col - 4);
+  const apart =
+    Math.abs(row - (attackingKing >> 3)) + Math.abs(col - (attackingKing & 7));
+  return 10 * fromCentre + 4 * (14 - apart);
+};
+
 interface DifficultyProfile {
   /** Hard ceiling on iterative deepening. */
   maxDepth: number;
@@ -217,6 +232,14 @@ export class ChessBot {
   private readonly timeBudgetOverride?: number;
 
   private game!: ChessGame;
+  /**
+   * The hash of every position from the game's last capture or pawn move up to
+   * the one being searched: first the game's own history, then the root at
+   * `rootIndex`, then the moves of the search path, one entry per ply.
+   */
+  private pathLo: number[] = [];
+  private pathHi: number[] = [];
+  private rootIndex = 0;
   private deadline = 0;
   private searchStartedAt = 0;
   private budgetMs = 0;
@@ -274,8 +297,16 @@ export class ChessBot {
    * position has no legal moves at all. `timeBudgetMs` overrides the
    * difficulty's own budget for this call, which lets a slow device be given a
    * shorter leash without changing the difficulty.
+   *
+   * `history` is what the game went through to reach this position, so the
+   * search can see repetitions coming. It defaults to the game's own record;
+   * pass it explicitly for a game rebuilt from a FEN, which has none.
    */
-  public findBestMove(game: ChessGame, timeBudgetMs?: number): Move | null {
+  public findBestMove(
+    game: ChessGame,
+    timeBudgetMs?: number,
+    history: PositionHashes = game.getRepetitionHistory(),
+  ): Move | null {
     const profile = PROFILES[this.difficulty];
     const rootMoves = game.getLegalMoves(game.getCurrentPlayer());
     if (rootMoves.length === 0) return null;
@@ -292,6 +323,7 @@ export class ChessBot {
       game,
       profile.maxDepth,
       timeBudgetMs ?? this.timeBudgetOverride ?? profile.timeBudgetMs,
+      history,
     );
 
     const searchMoves = this.orderMoves(
@@ -349,8 +381,16 @@ export class ChessBot {
    * Resets the per-search state. The search works on a private copy so an
    * aborted search can never leave the caller's game half-way through a move.
    */
-  private prepareSearch(game: ChessGame, maxDepth: number, budgetMs: number): void {
+  private prepareSearch(
+    game: ChessGame,
+    maxDepth: number,
+    budgetMs: number,
+    history: PositionHashes,
+  ): void {
     this.game = game.clone({ trackRepetition: false });
+    this.pathLo = [...history.lo, this.game.getHashLo()];
+    this.pathHi = [...history.hi, this.game.getHashHi()];
+    this.rootIndex = history.lo.length;
     this.nodes = 0;
     this.searchStartedAt = Date.now();
     this.budgetMs = budgetMs;
@@ -397,11 +437,12 @@ export class ChessBot {
    * among near-equal moves - a hint that is only the bot's idea of a good move
    * would be worse than no hint at all.
    *
-   * Returns `null` only when the position has no legal moves.
+   * Returns `null` only when the position has no legal moves. `history` works
+   * as it does for `findBestMove`.
    */
   public analyse(
     game: ChessGame,
-    options: { maxDepth?: number; timeBudgetMs?: number } = {},
+    options: { maxDepth?: number; timeBudgetMs?: number; history?: PositionHashes } = {},
   ): Analysis | null {
     const rootMoves = game.getLegalMoves(game.getCurrentPlayer());
     if (rootMoves.length === 0) return null;
@@ -412,6 +453,7 @@ export class ChessBot {
       game,
       maxDepth,
       options.timeBudgetMs ?? this.timeBudgetOverride ?? ANALYSIS_TIME_BUDGET_MS,
+      options.history ?? game.getRepetitionHistory(),
     );
     this.pv = [];
     this.collectPv = true;
@@ -535,6 +577,7 @@ export class ChessBot {
     if (game.getHalfmoveClock() >= 100 || game.hasInsufficientMaterial()) {
       return 0;
     }
+    if (this.isRepetition(ply)) return 0;
 
     const color = game.getCurrentPlayer();
 
@@ -633,6 +676,33 @@ export class ChessBot {
     }
 
     return best;
+  }
+
+  /**
+   * Records the position at `ply` on the search path and reports whether it has
+   * already occurred, with the same side to move, since the last capture or
+   * pawn move - in the game before the search began or earlier on this path.
+   *
+   * A single repeat is scored as a draw, as engines conventionally do: if
+   * returning to a position was the best plan once it will be again, and the
+   * game ends in threefold repetition. Without this the bot cannot see a
+   * repetition coming, so a winning bot shuffles its pieces until the game is
+   * drawn, and a losing one never looks for the draw.
+   */
+  private isRepetition(ply: number): boolean {
+    const index = this.rootIndex + ply;
+    const lo = this.game.getHashLo();
+    const hi = this.game.getHashHi();
+    this.pathLo[index] = lo;
+    this.pathHi[index] = hi;
+
+    // The same side is to move every second ply, and nothing from before the
+    // last capture or pawn move can come back.
+    const oldest = Math.max(0, index - this.game.getHalfmoveClock());
+    for (let i = index - 2; i >= oldest; i -= 2) {
+      if (this.pathLo[i] === lo && this.pathHi[i] === hi) return true;
+    }
+    return false;
   }
 
   /**
@@ -782,7 +852,8 @@ export class ChessBot {
 
   /**
    * Static evaluation from `color`'s point of view: material, piece-square
-   * tables, bishop pair and pawn structure. Positive means `color` is better.
+   * tables, bishop pair, pawn structure and, against a bare king, mop-up.
+   * Positive means `color` is better.
    */
   public evaluate(color: PieceColor, game: ChessGame = this.game): number {
     let white = 0;
@@ -790,6 +861,13 @@ export class ChessBot {
     let nonPawnMaterial = 0;
     let whiteBishops = 0;
     let blackBishops = 0;
+    // For mop-up: where the kings stand and what else each side has left.
+    let whiteKing = -1;
+    let blackKing = -1;
+    let whitePieces = 0;
+    let blackPieces = 0;
+    let whiteNonPawn = 0;
+    let blackNonPawn = 0;
 
     // Pawn counts per file, for doubled and isolated pawns, and each side's
     // rearmost pawn per file, which settles whether an enemy pawn is passed
@@ -815,6 +893,17 @@ export class ChessBot {
         if (pieceCount < squares.length) squares[pieceCount] = row * 8 + col;
         pieceCount += 1;
         const type = piece.type;
+        if (type === 'king') {
+          if (piece.color === 'white') whiteKing = row * 8 + col;
+          else blackKing = row * 8 + col;
+        } else if (piece.color === 'white') {
+          whitePieces += 1;
+          if (type !== 'pawn') whiteNonPawn += PIECE_VALUES[type];
+        } else {
+          blackPieces += 1;
+          if (type !== 'pawn') blackNonPawn += PIECE_VALUES[type];
+        }
+
         if (type === 'pawn') {
           if (piece.color === 'white') {
             whiteFiles[col] += 1;
@@ -883,6 +972,20 @@ export class ChessBot {
 
     if (whiteBishops >= 2) white += 35;
     if (blackBishops >= 2) black += 35;
+
+    // Mop-up. Against a bare king nothing above says how to make progress (the
+    // endgame king table even pulls the lone king to the centre), so the search
+    // shuffles until the game is drawn. Rewarding the stronger side for driving
+    // the bare king to the edge, with its own king alongside, gives it the
+    // plan. It needs a rook's worth of pieces to mate with; pawns alone are
+    // better spent promoting than chasing.
+    if (whiteKing >= 0 && blackKing >= 0) {
+      if (blackPieces === 0 && whiteNonPawn >= PIECE_VALUES.rook) {
+        white += mopUpBonus(blackKing, whiteKing);
+      } else if (whitePieces === 0 && blackNonPawn >= PIECE_VALUES.rook) {
+        black += mopUpBonus(whiteKing, blackKing);
+      }
+    }
 
     const score = white - black;
     return color === 'white' ? score : -score;

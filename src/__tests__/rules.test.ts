@@ -340,6 +340,52 @@ describe('draws', () => {
   });
 });
 
+describe('repetition history', () => {
+  const hashOf = (game: ChessGame) => ({ lo: game.getHashLo(), hi: game.getHashHi() });
+  const entries = (game: ChessGame) => {
+    const { lo, hi } = game.getRepetitionHistory();
+    return lo.map((value, i) => ({ lo: value, hi: hi[i] }));
+  };
+
+  it('lists the positions since the last capture or pawn move, oldest first', () => {
+    const game = new ChessGame();
+    play(game, 'e2e4', 'e7e5');
+    // A pawn move can never be undone, so nothing before it can recur.
+    expect(entries(game)).toEqual([]);
+
+    const afterPawns = hashOf(game);
+    play(game, 'g1f3');
+    const afterKnight = hashOf(game);
+    play(game, 'g8f6');
+    expect(entries(game)).toEqual([afterPawns, afterKnight]);
+  });
+
+  it('holds the earlier occurrence of a repeated position', () => {
+    const game = new ChessGame();
+    const start = hashOf(game);
+    play(game, 'g1f3', 'g8f6', 'f3g1', 'f6g8');
+    expect(hashOf(game)).toEqual(start);
+    expect(entries(game)[0]).toEqual(start);
+    expect(entries(game)).toHaveLength(4);
+  });
+
+  it('follows a take-back', () => {
+    const game = new ChessGame();
+    play(game, 'g1f3', 'g8f6');
+    game.undoLastMove();
+    expect(entries(game)).toHaveLength(1);
+    game.undoLastMove();
+    expect(entries(game)).toEqual([]);
+  });
+
+  it('knows nothing of the moves before a FEN or a clone', () => {
+    const game = new ChessGame();
+    play(game, 'g1f3', 'g8f6');
+    expect(entries(new ChessGame(game.toFEN()))).toEqual([]);
+    expect(entries(game.clone())).toEqual([]);
+  });
+});
+
 describe('FEN round tripping', () => {
   it('reproduces the starting position', () => {
     expect(new ChessGame(STARTING_FEN).toFEN()).toBe(STARTING_FEN);

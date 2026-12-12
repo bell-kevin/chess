@@ -257,9 +257,12 @@ export const useChessGame = (
     let cancelled = false;
     const startedAt = Date.now();
     const fen = game.toFEN();
+    // The FEN carries no history, so the positions that could repeat travel
+    // alongside it; without them a winning bot shuffles into a draw.
+    const history = game.getRepetitionHistory();
 
     runner
-      .requestMove(fen, difficulty)
+      .requestMove(fen, difficulty, { history })
       .then((move) => {
         if (cancelled || token !== turnToken.current) return;
 
@@ -295,7 +298,7 @@ export const useChessGame = (
 
     const position = state;
     getRunner()
-      .requestAnalysis(game.toFEN())
+      .requestAnalysis(game.toFEN(), { history: game.getRepetitionHistory() })
       .then((analysis) => {
         if (token !== hintToken.current) return;
         setHintResult({ position, hint: analysis ? toHint(game, analysis) : null });

@@ -8,6 +8,7 @@ import {
   PieceColor,
   PieceType,
   Position,
+  PositionHashes,
   PromotionPiece,
 } from './types';
 import {
@@ -363,6 +364,25 @@ export class ChessGame {
 
   public getHashHi(): number {
     return this.hashHi;
+  }
+
+  /**
+   * The hashes of the positions played since the last capture or pawn move,
+   * oldest first, not counting the current one. Nothing older can ever recur,
+   * so this is everything a search needs to see a repetition coming.
+   *
+   * Taken from the undo stack, which records the hash of each position a move
+   * was played from. A game set up from a FEN knows nothing of the moves that
+   * led to it, and neither does a clone, so both start with an empty history.
+   */
+  public getRepetitionHistory(): PositionHashes {
+    const records = this.undoStack.slice(
+      Math.max(0, this.undoStack.length - this.halfmoveClock),
+    );
+    return {
+      lo: records.map((record) => record.hashLo),
+      hi: records.map((record) => record.hashHi),
+    };
   }
 
   public clone(options: { trackRepetition?: boolean } = {}): ChessGame {

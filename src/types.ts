@@ -40,6 +40,17 @@ export type GameResult =
   | 'fifty-move'
   | 'threefold-repetition';
 
+/**
+ * Zobrist hashes of a run of positions, oldest first, each split into its low
+ * and high halves. Plain arrays of numbers, so they cross the worker boundary
+ * untouched; every `ChessGame` hashes with the same fixed keys, so a hash taken
+ * on the main thread means the same position in the worker.
+ */
+export interface PositionHashes {
+  lo: number[];
+  hi: number[];
+}
+
 export interface CastlingRights {
   whiteKingside: boolean;
   whiteQueenside: boolean;

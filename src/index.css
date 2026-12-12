@@ -43,9 +43,15 @@
     min-width: 15rem;
   }
 
+  /*
+   * 14rem is everything stacked above and below the board on desktop: the
+   * page padding, the header, the status line, the control row and the gaps
+   * between them. With less, a 1280x800 or 1366x768 laptop window pushes the
+   * New game, Undo and difficulty buttons below the fold.
+   */
   @media (min-width: 1024px) {
     .board-frame {
-      --board-size: min(52vw, calc(100dvh - 9rem), 40rem);
+      --board-size: min(52vw, calc(100dvh - 14rem), 40rem);
     }
   }
 

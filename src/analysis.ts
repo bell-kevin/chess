@@ -1,7 +1,7 @@
 import { ChessBot } from './ChessBot';
 import { ChessGame } from './ChessGame';
 import { BotAnalysis } from './botProtocol';
-import { Move } from './types';
+import { Move, PositionHashes } from './types';
 
 /**
  * Works out the strongest move in a position and packages it for win mode.
@@ -9,13 +9,17 @@ import { Move } from './types';
  * Shared by the worker and the in-process fallback so a hint means the same
  * thing either way. A fresh bot per call keeps two overlapping analyses from
  * sharing one search state.
+ *
+ * `history` is the game's positions since its last capture or pawn move, which
+ * the FEN cannot carry; with it, the hint knows which moves would repeat one.
  */
 export const analysePosition = (
   fen: string,
   timeBudgetMs?: number,
+  history?: PositionHashes,
 ): BotAnalysis | null => {
   const game = new ChessGame(fen, { trackRepetition: false });
-  const analysis = new ChessBot('very-hard').analyse(game, { timeBudgetMs });
+  const analysis = new ChessBot('very-hard').analyse(game, { timeBudgetMs, history });
   if (!analysis) return null;
 
   return {
