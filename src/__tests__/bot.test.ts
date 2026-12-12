@@ -183,7 +183,9 @@ describe('won endgames', () => {
    */
   const playOut = (fen: string) => {
     const game = new ChessGame(fen);
-    const attacker = new ChessBot('very-hard', { random: fixedRandom(0) });
+    // Very Hard searches until its time runs out; a fixed depth keeps these
+    // tests quick and the same on every machine.
+    const attacker = new ChessBot('very-hard', { random: fixedRandom(0), maxDepth: 6 });
     const defender = new ChessBot('hard', { random: fixedRandom(0) });
     for (let ply = 0; ply < 100 && !game.getGameState().gameOver; ply++) {
       const bot = game.getCurrentPlayer() === 'black' ? attacker : defender;
@@ -212,7 +214,7 @@ describe('repetition', () => {
   const WINNING = '8/8/8/3k4/8/8/4K3/r7 b - - 0 1';
 
   it('steers clear of a repetition when it is winning', () => {
-    const bot = new ChessBot('very-hard', { random: fixedRandom(0) });
+    const bot = new ChessBot('very-hard', { random: fixedRandom(0), maxDepth: 6 });
     const fresh = bot.findBestMove(new ChessGame(WINNING))!;
 
     // Back to the same position, but now its favourite move repeats one.
@@ -226,7 +228,7 @@ describe('repetition', () => {
   });
 
   it('sees a repetition only through the history it is given', () => {
-    const bot = new ChessBot('very-hard', { random: fixedRandom(0) });
+    const bot = new ChessBot('very-hard', { random: fixedRandom(0), maxDepth: 6 });
     const fresh = bot.findBestMove(new ChessGame(WINNING))!;
     const game = new ChessGame(WINNING);
     shuffleBack(game, fresh);
@@ -241,11 +243,11 @@ describe('repetition', () => {
   });
 
   it('gives win mode a hint that does not repeat the position', () => {
-    const fresh = new ChessBot('very-hard').analyse(new ChessGame(WINNING))!;
+    const fresh = new ChessBot('very-hard').analyse(new ChessGame(WINNING), { maxDepth: 6 })!;
     const game = new ChessGame(WINNING);
     shuffleBack(game, fresh.move);
 
-    const hint = analysePosition(game.toFEN(), undefined, game.getRepetitionHistory())!;
+    const hint = analysePosition(game.toFEN(), 500, game.getRepetitionHistory())!;
     expect(describeMove(hint.move as Move)).not.toBe(describeMove(fresh.move));
     expect(hint.score).toBeGreaterThan(400);
   });

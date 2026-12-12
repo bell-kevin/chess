@@ -44,13 +44,13 @@ describe('bot runner', () => {
   it("carries the game's history to the search", async () => {
     // King and rook against king, Black to move and winning.
     const winning = '8/8/8/3k4/8/8/4K3/r7 b - - 0 1';
-    const favourite = new ChessBot('very-hard').findBestMove(new ChessGame(winning))!;
+    const favourite = new ChessBot('hard').findBestMove(new ChessGame(winning))!;
     const game = new ChessGame(winning);
     shuffleBack(game, favourite);
 
     // The FEN alone cannot show that the favourite now repeats a position.
     const runner = createBotRunner();
-    const move = await runner.requestMove(game.toFEN(), 'very-hard', {
+    const move = await runner.requestMove(game.toFEN(), 'hard', {
       history: game.getRepetitionHistory(),
     });
     expect(move).not.toBeNull();

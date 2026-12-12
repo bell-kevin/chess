@@ -156,6 +156,13 @@ export class ChessGame {
 
   private moveHistory: Move[] = [];
   private undoStack: UndoRecord[] = [];
+  /** What `applyNullMove` changed, for `revertNullMove` to put back. */
+  private nullStack: {
+    enPassantTarget: Position | null;
+    halfmoveClock: number;
+    hashLo: number;
+    hashHi: number;
+  }[] = [];
 
   /** Cached king squares so check tests never have to scan the board. */
   private kingPositions: Record<PieceColor, Position | null> = {
@@ -521,6 +528,7 @@ export class ChessGame {
     this.fullmoveNumber = parsed.fullmoveNumber;
     this.moveHistory = [];
     this.undoStack = [];
+    this.nullStack = [];
     this.positionCounts = new Map();
     this.invalidateCache();
     this.refreshKingPositions();
@@ -1359,6 +1367,48 @@ export class ChessGame {
     this.currentPlayer = record.movedPiece.color;
     this.hashLo = record.hashLo;
     this.hashHi = record.hashHi;
+    this.invalidateCache();
+  }
+
+  /**
+   * Passes the turn without moving: the search's null move. Asking "what if I
+   * could move twice?" and still failing to beat the opponent's best shows a
+   * position is so bad for them that it need not be searched in full.
+   *
+   * Never legal in a game, and only for the search: it must not be played
+   * while in check, and must be undone with `revertNullMove` before any other
+   * move is undone. An en passant chance lapses with the turn, and the
+   * halfmove clock starts again, which keeps the search from counting a
+   * position on either side of a null move as a repetition.
+   */
+  public applyNullMove(): void {
+    this.nullStack.push({
+      enPassantTarget: this.enPassantTarget,
+      halfmoveClock: this.halfmoveClock,
+      hashLo: this.hashLo,
+      hashHi: this.hashHi,
+    });
+    if (this.enPassantTarget) {
+      this.hashLo ^= ZOBRIST.enPassantFile.lo[this.enPassantTarget.col];
+      this.hashHi ^= ZOBRIST.enPassantFile.hi[this.enPassantTarget.col];
+      this.enPassantTarget = null;
+    }
+    this.halfmoveClock = 0;
+    this.currentPlayer = getOppositeColor(this.currentPlayer);
+    this.hashLo ^= ZOBRIST.side.lo[0];
+    this.hashHi ^= ZOBRIST.side.hi[0];
+    this.invalidateCache();
+  }
+
+  /** Takes back the most recent `applyNullMove`. */
+  public revertNullMove(): void {
+    const record = this.nullStack.pop();
+    if (!record) return;
+    this.enPassantTarget = record.enPassantTarget;
+    this.halfmoveClock = record.halfmoveClock;
+    this.hashLo = record.hashLo;
+    this.hashHi = record.hashHi;
+    this.currentPlayer = getOppositeColor(this.currentPlayer);
     this.invalidateCache();
   }
 
