@@ -125,6 +125,7 @@ function App() {
   };
 
   const activeLabel = difficultyLabel(difficulty);
+  const fullMoves = Math.ceil(state.moveHistory.length / 2);
 
   /** Starts a game from a pasted FEN; any problem with it is shown in the dialog. */
   const startFromPosition = (fen: string, color: typeof playerColor) => {
@@ -250,17 +251,17 @@ function App() {
             <button
               type="button"
               onClick={() => setDialog('export')}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
+              className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
             >
-              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+              <FileDown className="h-3.5 w-3.5 shrink-0 short:hidden" aria-hidden="true" />
               Export PGN
             </button>
             <button
               type="button"
               onClick={() => setDialog('load-position')}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
+              className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
             >
-              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <FileUp className="h-3.5 w-3.5 shrink-0 short:hidden" aria-hidden="true" />
               Load FEN
             </button>
           </div>
@@ -330,7 +331,8 @@ function App() {
               {status.text}
             </h2>
             <p className="mt-2 text-sm text-slate-400">
-              {state.moveHistory.length} moves · {activeLabel}
+              {/* Moves in the chess sense: one by each side, counted once. */}
+              {fullMoves} {fullMoves === 1 ? 'move' : 'moves'} · {activeLabel}
             </p>
             <div className="mt-5 flex gap-3">
               <button
