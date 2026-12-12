@@ -165,8 +165,9 @@ export const WinModePanel = ({
                   <span className="font-mono text-slate-300">
                     {hint.line.slice(1, 6).map((san, index) => {
                       // The line picks up with the bot's reply, so every other
-                      // move from the first is Black's. Violet is the bot's
-                      // color in the status line too ("Bot to move").
+                      // move from the first is the bot's, whichever side it
+                      // plays. Violet is the bot's color in the status line
+                      // too ("Bot to move").
                       const isBotMove = index % 2 === 0;
                       return (
                         <Fragment key={index}>

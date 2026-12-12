@@ -386,6 +386,37 @@ describe('repetition history', () => {
   });
 });
 
+describe('FEN validation', () => {
+  it.each([
+    STARTING_FEN,
+    'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1',
+    'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1',
+    // The move counters are optional.
+    '4k3/8/8/8/8/8/8/4K2R w K -',
+  ])('accepts %s', (fen) => {
+    expect(ChessGame.validateFEN(fen)).toBeNull();
+  });
+
+  it.each([
+    ['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP w KQkq - 0 1', 'eight ranks'],
+    ['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KQkq - 0 1', 'Rank 1 has 7 squares'],
+    ['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNX w KQkq - 0 1', '"X" is not a piece'],
+    ['rnbq1bnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1', 'exactly one king'],
+    ['4k3/8/8/8/8/8/8/P3K3 w - - 0 1', 'first or last rank'],
+    ['4k3/8/8/8/8/8/8/4K3 x - - 0 1', 'w or b'],
+    ['4k3/8/8/8/8/8/8/4K3 w QK - 0 1', 'KQkq, in that order'],
+    ['4k3/8/8/8/8/8/8/4K3 w K - 0 1', 'White kingside castling needs'],
+    ['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e3 0 1', 'rank 6'],
+    ['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1', 'just moved two squares'],
+    ['4k3/8/8/8/8/8/8/4K3 w - - x 1', 'halfmove clock'],
+    ['4k3/8/8/8/8/8/8/4K3 w - - 0 0', 'starts at 1'],
+    ['4k3/8/8/8/8/8/8/r3K3 b - - 0 1', 'White is in check'],
+    ['4k3', 'six parts'],
+  ])('rejects %s, saying %s', (fen, message) => {
+    expect(ChessGame.validateFEN(fen)).toContain(message);
+  });
+});
+
 describe('FEN round tripping', () => {
   it('reproduces the starting position', () => {
     expect(new ChessGame(STARTING_FEN).toFEN()).toBe(STARTING_FEN);

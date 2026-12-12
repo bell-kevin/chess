@@ -4,7 +4,8 @@
 
 A chess game against an AI opponent, built with React, TypeScript and Vite.
 
-Play it here: <https://bell-kevin.github.io/chess/>
+Play it here: <https://bell-kevin.github.io/chess/>, or at
+<https://playchessonline.org/>.
 
 ## Rules
 
@@ -55,6 +56,18 @@ deepening under a wall-clock budget so it always answers promptly:
   take a repetition when it is the one losing.
 - **Mate scores** fold in the distance to mate, so the bot prefers the quickest
   win and the most stubborn defence.
+- **An opening book** of mainstream lines (the Ruy Lopez, Italian, Sicilians,
+  French, Caro-Kann, Queen's Gambit, King's Indian, English and more) means
+  every level but Very Easy opens like a chess player, and varies its openings,
+  instead of searching its way to whatever first move scores well at a shallow
+  depth.
+- **Selective search**, on Very Hard and in win mode: check extensions follow a
+  run of checks to its end, null-move pruning skips positions so good for one
+  side that the other would never allow them, and late move reductions search
+  the moves ordering ranked last a little shallower. Together they take the
+  search several plies deeper in the same time. Null moves are left out of
+  endings where having to move can be a disadvantage (zugzwang), such as king
+  and rook against king.
 
 The search runs in a **Web Worker**, so even the deepest setting never freezes
 the board — which matters most on a phone.
@@ -68,7 +81,7 @@ the board — which matters most on a phone.
 | Casual | Two-ply search without quiescence — sees the reply to its own move, but not the trade that follows |
 | Medium | Two-ply search with quiescence and a little randomness |
 | Hard | Four-ply search; punishes hanging pieces |
-| Very Hard | Six-ply iterative deepening; will not give away material |
+| Very Hard | Searches as deep as three seconds allow, usually seven to nine plies, with selective search; will not give away material |
 
 ## Win mode
 
@@ -97,10 +110,24 @@ on a board nobody is looking at.
 
 ## Playing
 
+Start a game as White, Black or a random side, at any of the six levels; the
+difficulty can also be changed mid-game. Move by clicking a piece and then its
+square, or by dragging it, with a mouse or a finger. The board turns round
+when you play Black, and Undo takes back your last move and the bot's reply.
+
+- **Your game is saved** in the browser as you play, so a refresh or a closed
+  tab picks up where you left off.
+- **Export PGN** gives the game in the standard format, to paste into Lichess,
+  Chess.com or any chess program for analysis, along with the current position
+  as FEN.
+- **Load FEN** starts a game from any position, as either side.
+- **Install it** from the browser's menu (Install, or Add to Home Screen on a
+  phone) and it runs as an app. Once opened it works offline.
+
 The board is keyboard accessible: it is a single tab stop, the arrow keys move
-between squares, and Enter selects or plays. Every square carries a label for
-screen readers. The layout adapts to portrait phones, landscape phones, tablets
-and desktop.
+between squares, and Enter selects or plays. It is marked up as a grid of rows
+and cells, and every square carries a label for screen readers. The layout
+adapts to portrait phones, landscape phones, tablets and desktop.
 
 ## Development
 
@@ -113,11 +140,20 @@ npm run lint
 npm run build
 ```
 
+## Credits
+
+The pieces are the cburnett set by Colin M. L. Burnett, as used on Lichess,
+taken from the [chessground](https://github.com/lichess-org/chessground)
+package under GPL-3.0-or-later. See
+[`src/assets/pieces/README.md`](src/assets/pieces/README.md).
+
 ## Deployment
 
 Every pull request is checked by
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which runs lint,
-`typecheck`, the test suite and the build.
+`typecheck`, the test suite and the build. Dependabot sends grouped weekly
+dependency updates ([`.github/dependabot.yml`](.github/dependabot.yml)), which
+go through the same checks.
 
 Every push to `main` builds the app and publishes it to GitHub Pages via
 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which gates the
@@ -125,15 +161,13 @@ deploy on `typecheck` and the test suite. The site then updates on its own; no
 `gh-pages` branch is involved. A fork needs **Settings → Pages → Build and
 deployment** set to **GitHub Actions** once before its first deploy.
 
+The build also writes `sw.js`, the service worker that caches every file for
+offline play; a small plugin in [`vite.config.ts`](vite.config.ts) generates it
+from the build's own file list, so there is nothing to keep in sync by hand.
+
 The Vite build uses `base: './'`, so the same `dist/` works whether it is served
 from the project path (`/chess/`), a domain root, or a custom domain. To serve
 it from a custom domain, point the DNS at GitHub Pages and set the domain under
 **Settings → Pages**.
-
-Play it here: https://bell-kevin.github.io/chess/
-
-or here:
-
-https://playchessonline.org/
 
 <p align="left"><a href="#readme-top">back to top</a></p>

@@ -1,4 +1,5 @@
 import { ChessGame } from './ChessGame';
+import { bookMove } from './openingBook';
 import { Difficulty, Move, PieceColor, PieceType, PositionHashes } from './types';
 import { PIECE_VALUES } from './utils';
 
@@ -8,6 +9,8 @@ const MATE_THRESHOLD = MATE_SCORE - 1000;
 /** Beyond any real score, mates included. A finite stand-in for infinity. */
 const INF = 1_000_000;
 const MAX_QUIESCENCE_PLY = 6;
+/** Check extensions stop here, so a long run of checks cannot search forever. */
+const MAX_EXTENSION_PLY = 48;
 
 /**
  * How many times longer the search takes to finish one more ply than it took
@@ -15,6 +18,13 @@ const MAX_QUIESCENCE_PLY = 6;
  * next ply can finish within the time budget.
  */
 const ITERATION_GROWTH = 4;
+/**
+ * The same for the selective search, which prunes and reduces so much of each
+ * new ply that searching to one more ply takes about two and a half times as
+ * long as searching to the last one did (1.7 to 4 times, measured from depth 4
+ * on in opening and middlegame positions).
+ */
+const SELECTIVE_ITERATION_GROWTH = 2.5;
 
 /**
  * Transposition table size. 2^18 entries is about 3.5 MB per search worker,
@@ -141,6 +151,9 @@ const mopUpBonus = (bareKing: number, attackingKing: number): number => {
   return 10 * fromCentre + 4 * (14 - apart);
 };
 
+/** The deepest any search goes; in practice the time budget stops it first. */
+const MAX_SEARCH_DEPTH = 32;
+
 interface DifficultyProfile {
   /** Hard ceiling on iterative deepening. */
   maxDepth: number;
@@ -155,26 +168,34 @@ interface DifficultyProfile {
   slackCentipawns: number;
   /** Probability of ignoring the search entirely and playing at random. */
   blunderChance: number;
+  /**
+   * Null-move pruning, late move reductions and check extensions: the search
+   * spends its time on the lines that matter, and reaches several plies
+   * deeper in the same time. Only the strongest level and win mode use them,
+   * so the other levels play exactly as they are described.
+   */
+  selective: boolean;
 }
 
 const PROFILES: Record<Difficulty, DifficultyProfile> = {
-  'very-easy': { maxDepth: 1, timeBudgetMs: 50, useQuiescence: false, slackCentipawns: Infinity, blunderChance: 1 },
-  easy: { maxDepth: 1, timeBudgetMs: 150, useQuiescence: false, slackCentipawns: 250, blunderChance: 0.25 },
+  'very-easy': { maxDepth: 1, timeBudgetMs: 50, useQuiescence: false, slackCentipawns: Infinity, blunderChance: 1, selective: false },
+  easy: { maxDepth: 1, timeBudgetMs: 150, useQuiescence: false, slackCentipawns: 250, blunderChance: 0.25, selective: false },
   // The step up from easy is a second ply: it answers its own move with your
   // best reply, so it stops hanging pieces outright. Without quiescence it
   // still stops counting after the first recapture, which is what keeps it
   // short of medium.
-  casual: { maxDepth: 2, timeBudgetMs: 250, useQuiescence: false, slackCentipawns: 140, blunderChance: 0.12 },
-  medium: { maxDepth: 2, timeBudgetMs: 400, useQuiescence: true, slackCentipawns: 60, blunderChance: 0.05 },
-  hard: { maxDepth: 4, timeBudgetMs: 1200, useQuiescence: true, slackCentipawns: 0, blunderChance: 0 },
-  'very-hard': { maxDepth: 6, timeBudgetMs: 3000, useQuiescence: true, slackCentipawns: 0, blunderChance: 0 },
+  casual: { maxDepth: 2, timeBudgetMs: 250, useQuiescence: false, slackCentipawns: 140, blunderChance: 0.12, selective: false },
+  medium: { maxDepth: 2, timeBudgetMs: 400, useQuiescence: true, slackCentipawns: 60, blunderChance: 0.05, selective: false },
+  hard: { maxDepth: 4, timeBudgetMs: 1200, useQuiescence: true, slackCentipawns: 0, blunderChance: 0, selective: false },
+  // As deep as the time allows; the cap only matters in trivial positions.
+  'very-hard': { maxDepth: MAX_SEARCH_DEPTH, timeBudgetMs: 3000, useQuiescence: true, slackCentipawns: 0, blunderChance: 0, selective: true },
 };
 
 /**
  * Win mode analyses at full strength whatever the game's difficulty is set to:
  * a hint is only worth showing if it is the best move on the board.
  */
-const ANALYSIS_MAX_DEPTH = 6;
+const ANALYSIS_MAX_DEPTH = MAX_SEARCH_DEPTH;
 const ANALYSIS_TIME_BUDGET_MS = 2500;
 
 /** Raised to unwind the search when the time budget runs out. */
@@ -216,6 +237,13 @@ export interface BotOptions {
   random?: () => number;
   /** Overrides the profile's wall-clock budget. */
   timeBudgetMs?: number;
+  /** Whether to open from the opening book. On by default. */
+  useBook?: boolean;
+  /**
+   * Caps the search depth below the profile's own. With a generous time
+   * budget this makes a time-limited level deterministic, for tests.
+   */
+  maxDepth?: number;
 }
 
 /**
@@ -230,6 +258,8 @@ export class ChessBot {
   private difficulty: Difficulty;
   private readonly random: () => number;
   private readonly timeBudgetOverride?: number;
+  private readonly useBook: boolean;
+  private readonly maxDepthOverride?: number;
 
   private game!: ChessGame;
   /**
@@ -244,6 +274,10 @@ export class ChessBot {
   private searchStartedAt = 0;
   private budgetMs = 0;
   private nodes = 0;
+  /** Whether this search prunes and extends selectively; see `DifficultyProfile`. */
+  private selective = false;
+  /** How much longer the next ply is expected to take than all before it. */
+  private iterationGrowth = ITERATION_GROWTH;
   /** Two killer moves per ply: quiet moves that caused a cutoff at that depth. */
   private killers: (Move | null)[][] = [];
   /**
@@ -282,6 +316,8 @@ export class ChessBot {
     this.difficulty = difficulty;
     this.random = options.random ?? Math.random;
     this.timeBudgetOverride = options.timeBudgetMs;
+    this.useBook = options.useBook ?? true;
+    this.maxDepthOverride = options.maxDepth;
   }
 
   public setDifficulty(difficulty: Difficulty): void {
@@ -308,6 +344,7 @@ export class ChessBot {
     history: PositionHashes = game.getRepetitionHistory(),
   ): Move | null {
     const profile = PROFILES[this.difficulty];
+    const maxDepth = Math.min(profile.maxDepth, this.maxDepthOverride ?? Infinity);
     const rootMoves = game.getLegalMoves(game.getCurrentPlayer());
     if (rootMoves.length === 0) return null;
     if (rootMoves.length === 1) return rootMoves[0];
@@ -315,15 +352,21 @@ export class ChessBot {
     if (this.difficulty === 'very-easy') {
       return this.pickRandom(rootMoves);
     }
+    // In a known opening, play like a person rather than like a search.
+    if (this.useBook) {
+      const book = bookMove(game, this.random);
+      if (book) return book;
+    }
     if (profile.blunderChance > 0 && this.random() < profile.blunderChance) {
       return this.pickRandom(rootMoves);
     }
 
     this.prepareSearch(
       game,
-      profile.maxDepth,
+      maxDepth,
       timeBudgetMs ?? this.timeBudgetOverride ?? profile.timeBudgetMs,
       history,
+      profile.selective,
     );
 
     const searchMoves = this.orderMoves(
@@ -337,7 +380,7 @@ export class ChessBot {
     }));
     let searchCompleted = false;
 
-    for (let depth = 1; depth <= profile.maxDepth; depth++) {
+    for (let depth = 1; depth <= maxDepth; depth++) {
       if (!this.canStartIteration()) break;
       try {
         // Only adopt a depth that finished: a partial iteration is unreliable.
@@ -386,8 +429,11 @@ export class ChessBot {
     maxDepth: number,
     budgetMs: number,
     history: PositionHashes,
+    selective: boolean,
   ): void {
     this.game = game.clone({ trackRepetition: false });
+    this.selective = selective;
+    this.iterationGrowth = selective ? SELECTIVE_ITERATION_GROWTH : ITERATION_GROWTH;
     this.pathLo = [...history.lo, this.game.getHashLo()];
     this.pathHi = [...history.hi, this.game.getHashHi()];
     this.rootIndex = history.lo.length;
@@ -426,7 +472,7 @@ export class ChessBot {
    */
   private canStartIteration(): boolean {
     const elapsed = Date.now() - this.searchStartedAt;
-    return elapsed < this.budgetMs && elapsed * ITERATION_GROWTH <= this.budgetMs;
+    return elapsed < this.budgetMs && elapsed * this.iterationGrowth <= this.budgetMs;
   }
 
 
@@ -447,13 +493,14 @@ export class ChessBot {
     const rootMoves = game.getLegalMoves(game.getCurrentPlayer());
     if (rootMoves.length === 0) return null;
 
-    const maxDepth = options.maxDepth ?? ANALYSIS_MAX_DEPTH;
+    const maxDepth = options.maxDepth ?? this.maxDepthOverride ?? ANALYSIS_MAX_DEPTH;
 
     this.prepareSearch(
       game,
       maxDepth,
       options.timeBudgetMs ?? this.timeBudgetOverride ?? ANALYSIS_TIME_BUDGET_MS,
       options.history ?? game.getRepetitionHistory(),
+      true,
     );
     this.pv = [];
     this.collectPv = true;
@@ -558,6 +605,19 @@ export class ChessBot {
    * best) gets the full window, and every later move only has to be shown to be
    * no better, which a zero-width window proves far more cheaply. The rare move
    * that turns out better is searched again with the full window.
+   *
+   * A selective search (see `DifficultyProfile`) adds three refinements:
+   * - **Check extensions.** A side in check gets an extra ply, so a forcing
+   *   sequence of checks is followed to its end rather than cut off halfway.
+   * - **Null-move pruning.** If the side to move could pass and still beat
+   *   `beta`, the opponent would never allow the position, so it is cut short.
+   *   Skipped in check, on the principal variation, and when the side to move
+   *   has fewer than two pieces besides pawns: those are the endings, king and
+   *   rook against king among them, where having to move can genuinely be
+   *   worse than passing (zugzwang), and passing would mislead the search.
+   * - **Late move reductions.** Quiet moves that ordering ranked late are
+   *   searched a ply or two shallower first, and searched again in full only
+   *   if they turn out better than expected.
    */
   private negamax(
     depth: number,
@@ -565,6 +625,7 @@ export class ChessBot {
     beta: number,
     ply: number,
     useQuiescence: boolean,
+    allowNull = true,
   ): number {
     this.checkTime();
     // Cleared before any of this node's returns, so a parent that reads it back
@@ -580,12 +641,14 @@ export class ChessBot {
     if (this.isRepetition(ply)) return 0;
 
     const color = game.getCurrentPlayer();
+    const inCheck = game.isKingInCheck(color);
+    if (this.selective && inCheck && ply < MAX_EXTENSION_PLY) depth += 1;
 
     if (depth <= 0) {
       if (useQuiescence) return this.quiescence(alpha, beta, ply, 0);
       // Even a bare static evaluation has to recognise mate and stalemate.
-      if (!game.hasLegalMove(color)) {
-        return game.isKingInCheck(color) ? -MATE_SCORE + ply : 0;
+      if (!game.hasLegalMove(color, inCheck)) {
+        return inCheck ? -MATE_SCORE + ply : 0;
       }
       return this.evaluate(color);
     }
@@ -614,11 +677,34 @@ export class ChessBot {
       }
     }
 
+    if (
+      this.selective &&
+      allowNull &&
+      !isPv &&
+      !inCheck &&
+      depth >= 3 &&
+      beta < MATE_THRESHOLD &&
+      this.countPieces(color) >= 2 &&
+      this.evaluate(color) >= beta
+    ) {
+      const reduction = depth >= 6 ? 3 : 2;
+      game.applyNullMove();
+      let score: number;
+      try {
+        // Two null moves in a row would just hand the turn back.
+        score = -this.negamax(depth - 1 - reduction, -beta, -beta + 1, ply + 1, useQuiescence, false);
+      } finally {
+        game.revertNullMove();
+      }
+      // A mate found by passing is not a mate that has been proven.
+      if (score >= beta) return score >= MATE_THRESHOLD ? beta : score;
+    }
+
     // Moves are generated pseudo-legally and checked for legality only when
     // their turn comes: after a cutoff, the moves never reached are never
     // checked at all.
     const moves = this.orderMoves(game.generatePseudoLegalMoves(color), ply, hashMove);
-    const inCheck = game.isKingInCheck(color);
+    const killers = this.killers[ply];
 
     let best = -INF;
     let bestMove = 0;
@@ -627,13 +713,34 @@ export class ChessBot {
       if (game.leavesOwnKingInCheck(move, inCheck)) continue;
       legal += 1;
 
+      const quiet = !move.capturedPiece && !move.promotion;
+      let reduction = 0;
+      if (
+        this.selective &&
+        depth >= 3 &&
+        legal > 3 &&
+        quiet &&
+        !inCheck &&
+        !(killers?.[0] && this.sameMove(killers[0], move)) &&
+        !(killers?.[1] && this.sameMove(killers[1], move))
+      ) {
+        reduction = legal > 8 && depth >= 6 && !isPv ? 2 : 1;
+      }
+
       game.applyMove(move);
       let score: number;
       try {
+        // A move that gives check is forcing, so it is never searched short.
+        if (reduction > 0 && game.isKingInCheck(game.getCurrentPlayer())) reduction = 0;
+
         if (legal === 1) {
           score = -this.negamax(depth - 1, -beta, -alpha, ply + 1, useQuiescence);
         } else {
-          score = -this.negamax(depth - 1, -alpha - 1, -alpha, ply + 1, useQuiescence);
+          score = -this.negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, useQuiescence);
+          // A reduced move that beats alpha has earned its full depth.
+          if (reduction > 0 && score > alpha) {
+            score = -this.negamax(depth - 1, -alpha - 1, -alpha, ply + 1, useQuiescence);
+          }
           if (score > alpha && score < beta) {
             score = -this.negamax(depth - 1, -beta, -alpha, ply + 1, useQuiescence);
           }
@@ -651,7 +758,7 @@ export class ChessBot {
         if (this.collectPv) this.pv[ply] = [move, ...this.pv[ply + 1]];
       }
       if (alpha >= beta) {
-        if (!move.capturedPiece && !move.promotion) {
+        if (quiet) {
           this.rememberKiller(move, ply);
           const slot = (move.from.row * 8 + move.from.col) * 64 + move.to.row * 8 + move.to.col;
           this.history[slot] = Math.min(HISTORY_CAP, this.history[slot] + depth * depth);
@@ -676,6 +783,20 @@ export class ChessBot {
     }
 
     return best;
+  }
+
+  /** How many pieces `color` has besides its king and pawns. */
+  private countPieces(color: PieceColor): number {
+    let count = 0;
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const piece = this.game.readSquare(row, col);
+        if (piece && piece.color === color && piece.type !== 'pawn' && piece.type !== 'king') {
+          count += 1;
+        }
+      }
+    }
+    return count;
   }
 
   /**

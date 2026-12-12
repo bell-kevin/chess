@@ -127,3 +127,25 @@ describe('legality shortcuts', () => {
     expect(destinations).toEqual(['22', '33', '44', '55', '66']);
   });
 });
+
+describe('null move', () => {
+  // The starting position after 1.e4, where an en passant square is set.
+  const AFTER_E4 = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1';
+
+  it.each([...POSITIONS, AFTER_E4])('passes the turn and puts it back exactly: %s', (fen) => {
+    const game = new ChessGame(fen, { trackRepetition: false });
+    const before = { fen: game.toFEN(), lo: game.getHashLo(), hi: game.getHashHi() };
+
+    game.applyNullMove();
+    expect(game.getCurrentPlayer()).not.toBe(fen.split(' ')[1] === 'w' ? 'white' : 'black');
+    // The incremental hash must match one computed from scratch, or the
+    // transposition table would confuse the position with another.
+    expect(game.computeHashFromScratch()).toEqual({ lo: game.getHashLo(), hi: game.getHashHi() });
+    // An en passant chance lapses with the turn.
+    expect(game.toFEN().split(' ')[3]).toBe('-');
+
+    game.revertNullMove();
+    expect({ fen: game.toFEN(), lo: game.getHashLo(), hi: game.getHashHi() }).toEqual(before);
+  });
+});
+

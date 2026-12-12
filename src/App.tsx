@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   AlertCircle,
   Crown,
+  FileDown,
+  FileUp,
   Handshake,
   Loader2,
   RotateCcw,
@@ -10,20 +12,19 @@ import {
   Undo2,
 } from 'lucide-react';
 import { ChessBoard } from './ChessBoard';
+import { difficultyLabel } from './difficulties';
+import {
+  DifficultyDialog,
+  ExportDialog,
+  LoadPositionDialog,
+  NewGameDialog,
+} from './GameDialogs';
+import { pgnResult, toPGN } from './pgn';
 import { PromotionDialog } from './PromotionDialog';
 import { CapturedPieces, MoveHistory } from './GamePanels';
 import { WinModePanel } from './WinModePanel';
-import { useChessGame } from './useChessGame';
+import { NewGameSettings, useChessGame } from './useChessGame';
 import { Difficulty } from './types';
-
-const DIFFICULTIES: { value: Difficulty; label: string; description: string }[] = [
-  { value: 'very-easy', label: 'Very Easy', description: 'Random legal moves — for learning the rules' },
-  { value: 'easy', label: 'Easy', description: 'Spots captures, but blunders often' },
-  { value: 'casual', label: 'Casual', description: 'Sees your reply, but misjudges longer trades' },
-  { value: 'medium', label: 'Medium', description: 'Two-ply search with a little randomness' },
-  { value: 'hard', label: 'Hard', description: 'Four-ply search; punishes loose pieces' },
-  { value: 'very-hard', label: 'Very Hard', description: 'Deep search with quiescence — no free material' },
-];
 
 const CONTROL_BUTTON =
   'flex flex-1 basis-24 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold shadow transition active:scale-[.98] short:flex-none short:basis-auto short:px-4';
@@ -36,7 +37,7 @@ const RESULT_TEXT: Record<string, string> = {
 };
 
 function App() {
-  const controller = useChessGame('medium');
+  const controller = useChessGame();
   const {
     state,
     selected,
@@ -51,22 +52,34 @@ function App() {
     isHinting,
     setWinMode,
     selectSquare,
+    movePiece,
     completePromotion,
     cancelPromotion,
     setDifficulty,
     newGame,
+    loadPosition,
+    startFen,
+    fen,
+    resumed,
     undo,
   } = controller;
 
-  const [showDifficulty, setShowDifficulty] = useState(true);
+  /**
+   * At most one of these is open at a time. A first visit starts by setting up
+   * a game; a returning one carries straight on with the game it left.
+   */
+  const [dialog, setDialog] = useState<
+    'new-game' | 'difficulty' | 'export' | 'load-position' | null
+  >(() => (resumed ? null : 'new-game'));
   const [resultDismissed, setResultDismissed] = useState(false);
 
   // A dismissed result banner must reappear when the next game ends, so the
   // two actions that can un-end a game clear the flag as they go. Deriving it
   // from an effect on `gameOver` would fire a second render every time.
-  const startNewGame = () => {
+  const startNewGame = (settings?: NewGameSettings) => {
     setResultDismissed(false);
-    newGame();
+    setDialog(null);
+    newGame(settings);
   };
   const takeBackMove = () => {
     setResultDismissed(false);
@@ -75,7 +88,7 @@ function App() {
 
   const status = (() => {
     if (state.isCheckmate) {
-      return state.winner === 'white'
+      return state.winner === playerColor
         ? { text: 'Checkmate — you win!', tone: 'text-emerald-300', Icon: Trophy }
         : { text: 'Checkmate — the bot wins.', tone: 'text-rose-300', Icon: Trophy };
     }
@@ -90,7 +103,7 @@ function App() {
     // useful fact, and it is only ever true while the bot is on the clock. The
     // spinner still turns, so the move is not mistaken for a stalled game.
     if (state.isCheck) {
-      return state.currentPlayer === 'white'
+      return state.currentPlayer === playerColor
         ? { text: 'You are in check', tone: 'text-rose-300', Icon: AlertCircle }
         : {
             text: 'The bot is in check',
@@ -101,17 +114,45 @@ function App() {
     if (isThinking) {
       return { text: 'Bot is thinking…', tone: 'text-violet-300', Icon: Loader2 };
     }
-    return state.currentPlayer === 'white'
+    return state.currentPlayer === playerColor
       ? { text: 'Your move', tone: 'text-sky-300', Icon: Crown }
       : { text: 'Bot to move', tone: 'text-violet-300', Icon: Crown };
   })();
 
   const chooseDifficulty = (value: Difficulty) => {
     setDifficulty(value);
-    setShowDifficulty(false);
+    setDialog(null);
   };
 
-  const activeDifficulty = DIFFICULTIES.find((entry) => entry.value === difficulty);
+  const activeLabel = difficultyLabel(difficulty);
+  const fullMoves = Math.ceil(state.moveHistory.length / 2);
+
+  /** Starts a game from a pasted FEN; any problem with it is shown in the dialog. */
+  const startFromPosition = (fen: string, color: typeof playerColor) => {
+    const problem = loadPosition(fen, color);
+    if (problem === null) {
+      setResultDismissed(false);
+      setDialog(null);
+    }
+    return problem;
+  };
+
+  const exportGame = () => {
+    const bot = `Chess Master (${activeLabel})`;
+    const today = new Date();
+    return {
+      pgn: toPGN({
+        startFen,
+        moves: state.moveHistory,
+        result: pgnResult(state),
+        white: playerColor === 'white' ? 'Player' : bot,
+        black: playerColor === 'black' ? 'Player' : bot,
+        date: today,
+        site: `${window.location.origin}${window.location.pathname}`,
+      }),
+      fileName: `chess-${today.toISOString().slice(0, 10)}.pgn`,
+    };
+  };
 
   return (
     <div className="min-h-dvh bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-slate-100">
@@ -151,7 +192,10 @@ function App() {
             candidateMoves={candidateMoves}
             disabled={state.gameOver || isThinking || pendingPromotion !== null}
             hint={hint && { from: hint.move.from, to: hint.move.to }}
+            orientation={playerColor}
+            movableColor={playerColor}
             onSquareClick={selectSquare}
+            onDrop={movePiece}
           />
 
           {/*
@@ -162,7 +206,7 @@ function App() {
           <div className="flex w-full max-w-[34rem] flex-wrap justify-center gap-2">
             <button
               type="button"
-              onClick={startNewGame}
+              onClick={() => setDialog('new-game')}
               aria-label="Start a new game"
               className={`${CONTROL_BUTTON} bg-sky-600 hover:bg-sky-500`}
             >
@@ -181,12 +225,12 @@ function App() {
             </button>
             <button
               type="button"
-              onClick={() => setShowDifficulty(true)}
-              aria-label={`Change difficulty (currently ${activeDifficulty?.label})`}
+              onClick={() => setDialog('difficulty')}
+              aria-label={`Change difficulty (currently ${activeLabel})`}
               className={`${CONTROL_BUTTON} bg-violet-600 hover:bg-violet-500`}
             >
               <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="short:hidden">{activeDifficulty?.label ?? 'Difficulty'}</span>
+              <span className="short:hidden">{activeLabel}</span>
             </button>
           </div>
         </div>
@@ -203,10 +247,28 @@ function App() {
             />
           </div>
           <MoveHistory moveHistory={state.moveHistory} />
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => setDialog('export')}
+              className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
+            >
+              <FileDown className="h-3.5 w-3.5 shrink-0 short:hidden" aria-hidden="true" />
+              Export PGN
+            </button>
+            <button
+              type="button"
+              onClick={() => setDialog('load-position')}
+              className="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-700/70 px-2 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-600"
+            >
+              <FileUp className="h-3.5 w-3.5 shrink-0 short:hidden" aria-hidden="true" />
+              Load FEN
+            </button>
+          </div>
           <dl className="mt-4 space-y-1 border-t border-slate-700 pt-3 text-xs text-slate-400">
             <div className="flex justify-between">
               <dt>Difficulty</dt>
-              <dd className="font-medium text-slate-200">{activeDifficulty?.label}</dd>
+              <dd className="font-medium text-slate-200">{activeLabel}</dd>
             </div>
             <div className="flex justify-between">
               <dt>Move</dt>
@@ -228,15 +290,36 @@ function App() {
         />
       )}
 
-      {showDifficulty && (
-        <DifficultyDialog
-          current={difficulty}
-          onSelect={chooseDifficulty}
-          onClose={() => setShowDifficulty(false)}
+      {dialog === 'new-game' && (
+        <NewGameDialog
+          playerColor={playerColor}
+          difficulty={difficulty}
+          onStart={startNewGame}
+          onClose={() => setDialog(null)}
         />
       )}
 
-      {state.gameOver && !resultDismissed && !showDifficulty && (
+      {dialog === 'difficulty' && (
+        <DifficultyDialog
+          current={difficulty}
+          onSelect={chooseDifficulty}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog === 'export' && (
+        <ExportDialog
+          {...exportGame()}
+          fen={fen}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog === 'load-position' && (
+        <LoadPositionDialog onLoad={startFromPosition} onClose={() => setDialog(null)} />
+      )}
+
+      {state.gameOver && !resultDismissed && dialog === null && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-4">
           <div
             className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-800 p-6 text-center text-slate-100 shadow-2xl"
@@ -248,12 +331,13 @@ function App() {
               {status.text}
             </h2>
             <p className="mt-2 text-sm text-slate-400">
-              {state.moveHistory.length} moves · {activeDifficulty?.label}
+              {/* Moves in the chess sense: one by each side, counted once. */}
+              {fullMoves} {fullMoves === 1 ? 'move' : 'moves'} · {activeLabel}
             </p>
             <div className="mt-5 flex gap-3">
               <button
                 type="button"
-                onClick={startNewGame}
+                onClick={() => startNewGame()}
                 className="flex-1 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-500"
               >
                 Play again
@@ -272,66 +356,5 @@ function App() {
     </div>
   );
 }
-
-interface DifficultyDialogProps {
-  current: Difficulty;
-  onSelect: (difficulty: Difficulty) => void;
-  onClose: () => void;
-}
-
-const DifficultyDialog = ({ current, onSelect, onClose }: DifficultyDialogProps) => {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/70 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="difficulty-heading"
-      onClick={onClose}
-    >
-      <div
-        className="my-auto w-full max-w-md rounded-2xl border border-slate-700 bg-slate-800 p-5 text-slate-100 shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <h2 id="difficulty-heading" className="mb-4 text-center text-xl font-bold text-slate-100">
-          Choose a difficulty
-        </h2>
-        <div className="space-y-2">
-          {DIFFICULTIES.map((entry) => (
-            <button
-              key={entry.value}
-              type="button"
-              onClick={() => onSelect(entry.value)}
-              aria-current={entry.value === current}
-              className={`w-full rounded-xl border-2 p-3 text-left transition ${
-                entry.value === current
-                  ? 'border-sky-500 bg-sky-500/15'
-                  : 'border-slate-700 bg-slate-900/40 hover:border-sky-400 hover:bg-slate-700/60'
-              }`}
-            >
-              <span className="block font-semibold text-slate-100">{entry.label}</span>
-              <span className="mt-0.5 block text-sm text-slate-400">{entry.description}</span>
-            </button>
-          ))}
-        </div>
-        {/* Opening this mid-game must be escapable without changing anything. */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="mt-4 w-full rounded-lg px-3 py-2 text-sm font-medium text-slate-400 transition hover:bg-slate-700 hover:text-slate-100"
-        >
-          Keep playing
-        </button>
-      </div>
-    </div>
-  );
-};
 
 export default App;

@@ -1,23 +1,4 @@
-import { Position, Piece, PieceColor, PieceType, Board } from './types';
-
-/**
- * Both colours render with the filled (black) glyphs and are told apart by
- * fill/stroke colour. The outline glyphs (\u2654-\u2659) are visually much
- * lighter than their filled counterparts, so mixing the two sets makes white
- * pieces look thin and washed out on a light square.
- *
- * Every glyph is followed by U+FE0E, the text presentation selector. Without it
- * Windows draws the pawn from its colour emoji font, which ignores `color` and
- * renders both sides in the same shade.
- */
-export const PIECE_GLYPH: Record<PieceType, string> = {
-  king: '\u265A\uFE0E',
-  queen: '\u265B\uFE0E',
-  rook: '\u265C\uFE0E',
-  bishop: '\u265D\uFE0E',
-  knight: '\u265E\uFE0E',
-  pawn: '\u265F\uFE0E',
-};
+import { Board, PieceColor, PieceType, Position } from './types';
 
 export const PIECE_NAMES: Record<PieceType, string> = {
   king: 'king',
@@ -27,8 +8,6 @@ export const PIECE_NAMES: Record<PieceType, string> = {
   knight: 'knight',
   pawn: 'pawn',
 };
-
-export const getPieceGlyph = (piece: Piece): string => PIECE_GLYPH[piece.type];
 
 export const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
 

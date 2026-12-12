@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChessGame } from './ChessGame';
+import { ChessGame, STARTING_FEN } from './ChessGame';
 import { BotAnalysis } from './botProtocol';
 import { BotRunner, createBotRunner } from './botRunner';
-import { Difficulty, GameState, Move, Position, PromotionPiece } from './types';
+import { loadSavedGame, saveGame, toCoordinate } from './savedGame';
+import {
+  Difficulty,
+  GameState,
+  Move,
+  PieceColor,
+  Position,
+  PromotionPiece,
+} from './types';
 import { getOppositeColor, isSamePosition } from './utils';
 
 /** A pawn move waiting on the player to choose what it becomes. */
@@ -28,6 +36,12 @@ export interface WinHint {
   line: string[];
 }
 
+/** What a new game is set up with; anything left out stays as it was. */
+export interface NewGameSettings {
+  playerColor?: PieceColor;
+  difficulty?: Difficulty;
+}
+
 export interface ChessGameController {
   state: GameState;
   selected: Position | null;
@@ -36,7 +50,14 @@ export interface ChessGameController {
   pendingPromotion: PendingPromotion | null;
   isThinking: boolean;
   difficulty: Difficulty;
-  playerColor: 'white';
+  /** The side the player has; the bot plays the other. */
+  playerColor: PieceColor;
+  /** Where the current game began: the standard position, or a loaded FEN. */
+  startFen: string;
+  /** The position on the board now, as FEN. */
+  fen: string;
+  /** True when this game was carried over from an earlier visit. */
+  resumed: boolean;
   canUndo: boolean;
   /** Whether the winning move is being shown to the player. */
   winMode: boolean;
@@ -46,15 +67,19 @@ export interface ChessGameController {
   isHinting: boolean;
   setWinMode: (on: boolean) => void;
   selectSquare: (position: Position) => void;
+  /** Plays a piece dragged from `from` and dropped on `to`, if that is legal. */
+  movePiece: (from: Position, to: Position) => void;
   completePromotion: (piece: PromotionPiece) => void;
   cancelPromotion: () => void;
   setDifficulty: (difficulty: Difficulty) => void;
-  newGame: () => void;
+  newGame: (settings?: NewGameSettings) => void;
+  /**
+   * Starts a game from a FEN, with the player on `playerColor`. Returns what is
+   * wrong with the FEN if it cannot be played from, or `null` once loaded.
+   */
+  loadPosition: (fen: string, playerColor: PieceColor) => string | null;
   undo: () => void;
 }
-
-const PLAYER_COLOR = 'white' as const;
-const BOT_COLOR = getOppositeColor(PLAYER_COLOR);
 
 /** Keeps the bot from answering instantly, which reads as jarring. */
 const MIN_THINKING_MS = 350;
@@ -84,18 +109,25 @@ const toHint = (game: ChessGame, analysis: BotAnalysis): WinHint | null => {
   };
 };
 
-export const useChessGame = (
-  initialDifficulty: Difficulty = 'medium',
-): ChessGameController => {
-  const [game] = useState(() => new ChessGame());
+export const useChessGame = (): ChessGameController => {
+  // Picks up the game saved on the last visit, if there is a usable one.
+  const [resumed] = useState(() => loadSavedGame());
+  const [game] = useState(() => resumed?.game ?? new ChessGame());
+  const [startFen, setStartFen] = useState(resumed?.saved.startFen ?? STARTING_FEN);
 
   const [state, setState] = useState<GameState>(() => game.getGameState());
   const [selected, setSelected] = useState<Position | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(
     null,
   );
-  const [difficulty, setDifficultyState] = useState<Difficulty>(initialDifficulty);
-  const [winMode, setWinMode] = useState(false);
+  const [difficulty, setDifficultyState] = useState<Difficulty>(
+    resumed?.saved.difficulty ?? 'medium',
+  );
+  const [playerColor, setPlayerColor] = useState<PieceColor>(
+    resumed?.saved.playerColor ?? 'white',
+  );
+  const botColor = getOppositeColor(playerColor);
+  const [winMode, setWinMode] = useState(resumed?.saved.winMode ?? false);
   /**
    * A hint together with the state it was searched for. Holding the two
    * together is what lets `hint` below be derived rather than cleared by hand:
@@ -106,7 +138,7 @@ export const useChessGame = (
     hint: WinHint | null;
   } | null>(null);
 
-  const isThinking = state.currentPlayer === BOT_COLOR && !state.gameOver;
+  const isThinking = state.currentPlayer === botColor && !state.gameOver;
 
   const runnerRef = useRef<BotRunner | null>(null);
   /**
@@ -154,48 +186,65 @@ export const useChessGame = (
   const showsHint =
     winMode &&
     !state.gameOver &&
-    state.currentPlayer === PLAYER_COLOR &&
+    state.currentPlayer === playerColor &&
     pendingPromotion === null;
   // Matching on the state the search was given, rather than on a flag cleared
   // by hand, is what stops a hint from ever outliving the board it describes.
   const isHintCurrent = hintResult?.position === state;
   const hint = showsHint && isHintCurrent ? hintResult.hint : null;
 
+  const canMove = !state.gameOver && !pendingPromotion && state.currentPlayer === playerColor;
+
+  /**
+   * Plays the player's move from `from` to `to` if it is legal, and reports
+   * whether it was. A promotion is held until the player picks a piece.
+   */
+  const tryMove = useCallback(
+    (from: Position, to: Position): boolean => {
+      const move = game
+        .getLegalMovesFrom(from)
+        .find((candidate) => isSamePosition(candidate.to, to));
+      if (!move || move.piece.color !== playerColor) return false;
+
+      setSelected(null);
+      if (move.promotion) {
+        setPendingPromotion({ from, to });
+        return true;
+      }
+      game.makeMove(move.from, move.to);
+      sync();
+      return true;
+    },
+    [game, playerColor, sync],
+  );
+
   const selectSquare = useCallback(
     (position: Position) => {
-      if (state.gameOver || pendingPromotion) return;
-      if (state.currentPlayer !== PLAYER_COLOR) return;
-
-      const piece = game.getPieceAt(position);
+      if (!canMove) return;
 
       if (selected) {
         if (isSamePosition(selected, position)) {
           setSelected(null);
           return;
         }
-
-        const move = game
-          .getLegalMovesFrom(selected)
-          .find((candidate) => isSamePosition(candidate.to, position));
-
-        if (move) {
-          if (move.promotion) {
-            // Hold the move until the player has picked a piece.
-            setPendingPromotion({ from: selected, to: position });
-            setSelected(null);
-            return;
-          }
-          game.makeMove(move.from, move.to);
-          setSelected(null);
-          sync();
-          return;
-        }
+        if (tryMove(selected, position)) return;
       }
 
       // Selecting one of your own pieces always re-targets, even mid-selection.
-      setSelected(piece && piece.color === PLAYER_COLOR ? position : null);
+      const piece = game.getPieceAt(position);
+      setSelected(piece && piece.color === playerColor ? position : null);
     },
-    [game, pendingPromotion, selected, state.currentPlayer, state.gameOver, sync],
+    [canMove, game, playerColor, selected, tryMove],
+  );
+
+  const movePiece = useCallback(
+    (from: Position, to: Position) => {
+      if (!canMove) return;
+      // A drop that is not a legal move puts the piece back, still selected,
+      // so its moves stay on show for another try.
+      if (!tryMove(from, to)) setSelected(from);
+    },
+    [canMove, tryMove],
   );
 
   const completePromotion = useCallback(
@@ -214,31 +263,76 @@ export const useChessGame = (
     setSelected(null);
   }, []);
 
-  const newGame = useCallback(() => {
-    invalidateSearch();
-    game.reset();
-    setSelected(null);
-    setPendingPromotion(null);
-    sync();
-  }, [game, invalidateSearch, sync]);
+  /**
+   * Starts again from the beginning. When the player takes Black the bot
+   * moves first, as soon as the new state is in.
+   */
+  const newGame = useCallback(
+    (settings: NewGameSettings = {}) => {
+      invalidateSearch();
+      if (settings.playerColor) setPlayerColor(settings.playerColor);
+      if (settings.difficulty) setDifficultyState(settings.difficulty);
+      setStartFen(STARTING_FEN);
+      game.reset();
+      setSelected(null);
+      setPendingPromotion(null);
+      sync();
+    },
+    [game, invalidateSearch, sync],
+  );
+
+  const loadPosition = useCallback(
+    (fen: string, color: PieceColor): string | null => {
+      const problem = ChessGame.validateFEN(fen);
+      if (problem) return problem;
+      invalidateSearch();
+      // Stored as this engine writes it, with both move counters filled in.
+      const start = new ChessGame(fen, { trackRepetition: false }).toFEN();
+      setPlayerColor(color);
+      setStartFen(start);
+      game.reset(start);
+      setSelected(null);
+      setPendingPromotion(null);
+      sync();
+      return null;
+    },
+    [game, invalidateSearch, sync],
+  );
+
+  // Every change is saved as it happens, so closing the tab or reloading the
+  // page never loses the game.
+  useEffect(() => {
+    saveGame({
+      version: 1,
+      startFen,
+      moves: state.moveHistory.map(toCoordinate),
+      playerColor,
+      difficulty,
+      winMode,
+    });
+  }, [difficulty, playerColor, startFen, state, winMode]);
+
+  /** Whether the player has a move of their own on the board to take back. */
+  const hasPlayerMove = state.moveHistory.some((move) => move.piece.color === playerColor);
 
   /**
-   * Takes back a full move: the bot's reply and the player's own move, so the
-   * player always lands back on their own turn.
+   * Takes back the player's last move and the bot's reply to it, if it has
+   * made one, so the player always lands back on their own turn. As Black,
+   * the bot's opening move is never taken back on its own: there would be
+   * nothing for the player to do but watch it play again.
    */
   const undo = useCallback(() => {
     invalidateSearch();
-    const history = game.getMoveHistory();
-    if (history.length === 0) return;
+    if (!hasPlayerMove) return;
 
-    game.undoLastMove();
-    // If that only undid the player's own move we are already on their turn.
-    if (game.getCurrentPlayer() !== PLAYER_COLOR) game.undoLastMove();
+    do {
+      game.undoLastMove();
+    } while (game.getCurrentPlayer() !== playerColor && game.getMoveHistory().length > 0);
 
     setSelected(null);
     setPendingPromotion(null);
     sync();
-  }, [game, invalidateSearch, sync]);
+  }, [game, hasPlayerMove, invalidateSearch, playerColor, sync]);
 
   const setDifficulty = useCallback(
     (next: Difficulty) => {
@@ -250,7 +344,7 @@ export const useChessGame = (
 
   // Drive the bot whenever it is its turn.
   useEffect(() => {
-    if (state.currentPlayer !== BOT_COLOR || state.gameOver) return;
+    if (state.currentPlayer !== botColor || state.gameOver) return;
 
     const runner = getRunner();
     const token = ++turnToken.current;
@@ -285,7 +379,7 @@ export const useChessGame = (
     return () => {
       cancelled = true;
     };
-  }, [difficulty, game, getRunner, state.currentPlayer, state.gameOver, sync]);
+  }, [botColor, difficulty, game, getRunner, state.currentPlayer, state.gameOver, sync]);
 
   /**
    * Win mode: search the position from the player's side whenever it is their
@@ -315,17 +409,22 @@ export const useChessGame = (
     pendingPromotion,
     isThinking,
     difficulty,
-    playerColor: PLAYER_COLOR,
-    canUndo: state.moveHistory.length > 0 && !isThinking,
+    playerColor,
+    startFen,
+    fen: game.toFEN(),
+    resumed: resumed !== null,
+    canUndo: hasPlayerMove && !isThinking,
     winMode,
     hint,
     isHinting: showsHint && !isHintCurrent,
     setWinMode,
     selectSquare,
+    movePiece,
     completePromotion,
     cancelPromotion,
     setDifficulty,
     newGame,
+    loadPosition,
     undo,
   };
 };

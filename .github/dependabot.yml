@@ -1,0 +1,25 @@
+# Version updates, on top of the security updates Dependabot already sends.
+#
+# Updates are grouped so a week's worth of bumps arrives as one or two pull
+# requests rather than a dozen, and each is checked by ci.yml before merging.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Patch and minor releases: safe to take together.
+      minor-and-patch:
+        update-types: [minor, patch]
+    # Major releases still arrive one package at a time, so a breaking change
+    # can be looked at on its own.
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
