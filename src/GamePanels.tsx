@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Move, PieceColor, PieceType } from './types';
-import { PIECE_GLYPH, PIECE_VALUES } from './utils';
+import { pieceImage } from './pieces';
+import { PIECE_VALUES } from './utils';
 
 /** Heavier pieces first, so a capture list reads at a glance. */
 const CAPTURE_ORDER: PieceType[] = ['queen', 'rook', 'bishop', 'knight', 'pawn'];
@@ -41,21 +42,27 @@ export const CapturedPieces = ({ moveHistory, color }: CapturedPiecesProps) => {
           : `${color} has lost no pieces`}
       </span>
       {/*
-        Off the board there is no wood square to sit on, so Black's glyphs
-        cannot take the board's dark fill -- it lands on the page gradient's
-        own slate-900. Both sides are lifted clear of the background and told
-        apart by how light they are instead.
+        Black pieces would vanish against the page's dark background, so the
+        captures sit on a strip of the board's light wood, where both colours
+        read the way they do on the board itself.
       */}
-      <span
-        aria-hidden="true"
-        className={`text-lg leading-none tracking-tighter ${
-          color === 'white' ? 'text-white' : 'text-slate-400'
-        }`}
-      >
-        {pieces.map((type, index) => (
-          <span key={`${type}-${index}`}>{PIECE_GLYPH[type]}</span>
-        ))}
-      </span>
+      {pieces.length > 0 && (
+        <span
+          aria-hidden="true"
+          className="flex items-center rounded-md bg-[#eeddc0] px-0.5 shadow-inner"
+        >
+          {pieces.map((type, index) => (
+            <img
+              key={`${type}-${index}`}
+              src={pieceImage(color, type)}
+              alt=""
+              draggable={false}
+              // Overlapped like a hand of cards, so a long list stays short.
+              className={`h-5 w-5 select-none ${index > 0 ? '-ml-1.5' : ''}`}
+            />
+          ))}
+        </span>
+      )}
       {lead > 0 && (
         <span className="text-xs font-semibold text-slate-400">+{lead}</span>
       )}

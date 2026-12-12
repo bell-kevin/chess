@@ -68,9 +68,6 @@
   }
 
   .board-square {
-    /* Pieces scale with the square, so they never overflow or look lost. */
-    font-size: calc(var(--square-size) * 0.72);
-    line-height: 1;
     /* Squares are tap targets: suppress double-tap zoom and the grey flash. */
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;

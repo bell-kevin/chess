@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { PieceColor, PromotionPiece } from './types';
-import { PIECE_GLYPH, PIECE_NAMES } from './utils';
+import { pieceImage } from './pieces';
+import { PIECE_NAMES } from './utils';
 
 interface PromotionDialogProps {
   color: PieceColor;
@@ -52,20 +53,14 @@ export const PromotionDialog = ({ color, onSelect, onCancel }: PromotionDialogPr
               type="button"
               onClick={() => onSelect(piece)}
               aria-label={`Promote to ${PIECE_NAMES[piece]}`}
-              className="flex aspect-square items-center justify-center rounded-xl bg-[#b48761] text-4xl shadow transition hover:bg-sky-400/70 active:scale-95"
+              className="flex aspect-square items-center justify-center rounded-xl bg-[#b48761] p-1 shadow transition hover:bg-sky-400/70 active:scale-95"
             >
-              {/* Same treatment as on the board: the filled glyph is tinted
-                  rather than swapped, so it reads on the wood tile either way. */}
-              <span
-                aria-hidden="true"
-                className={
-                  color === 'white'
-                    ? 'text-white [text-shadow:0_1px_2px_rgba(0,0,0,.55),0_0_1px_rgba(0,0,0,.9)]'
-                    : 'text-slate-900 [text-shadow:0_1px_1px_rgba(255,255,255,.35)]'
-                }
-              >
-                {PIECE_GLYPH[piece]}
-              </span>
+              <img
+                src={pieceImage(color, piece)}
+                alt=""
+                draggable={false}
+                className="h-full w-full select-none"
+              />
             </button>
           ))}
         </div>

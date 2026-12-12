@@ -1,8 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import { GameState, Move, Position } from './types';
+import { pieceImage } from './pieces';
 import {
   FILES,
-  getPieceGlyph,
   getSquareColor,
   getSquareName,
   isSamePosition,
@@ -205,11 +205,12 @@ export const ChessBoard = ({
           move ? (isCapture ? 'capture-hint' : 'move-hint') : isHintTo ? 'win-hint-to' : ''
         } ${disabled ? 'cursor-default' : 'cursor-pointer'} transition-colors duration-150`}
       >
-        {/* Coordinates live inside the board so nothing can overflow the frame. */}
+        {/* Coordinates live inside the board so nothing can overflow the frame,
+            and sit above the piece so a full-size piece never hides them. */}
         {col === 0 && (
           <span
             aria-hidden="true"
-            className={`board-coordinate pointer-events-none absolute left-[6%] top-[4%] font-semibold ${
+            className={`board-coordinate pointer-events-none absolute z-[1] left-[6%] top-[4%] font-semibold ${
               getSquareColor(row, col) === 'light' ? 'text-[#b48761]' : 'text-[#eeddc0]'
             }`}
           >
@@ -219,7 +220,7 @@ export const ChessBoard = ({
         {row === 7 && (
           <span
             aria-hidden="true"
-            className={`board-coordinate pointer-events-none absolute bottom-[4%] right-[6%] font-semibold ${
+            className={`board-coordinate pointer-events-none absolute z-[1] bottom-[4%] right-[6%] font-semibold ${
               getSquareColor(row, col) === 'light' ? 'text-[#b48761]' : 'text-[#eeddc0]'
             }`}
           >
@@ -228,31 +229,37 @@ export const ChessBoard = ({
         )}
 
         {piece && (
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none relative select-none ${
-              piece.color === 'white'
-                ? 'text-white [text-shadow:0_1px_2px_rgba(0,0,0,.55),0_0_1px_rgba(0,0,0,.9)]'
-                : 'text-slate-900 [text-shadow:0_1px_1px_rgba(255,255,255,.35)]'
-            }`}
-          >
-            {/* Both colours use the filled glyph: the outline set renders far
-                lighter and washes out on a light square. */}
-            {getPieceGlyph(piece)}
-          </span>
+          <img
+            src={pieceImage(piece.color, piece.type)}
+            alt=""
+            draggable={false}
+            className="pointer-events-none h-full w-full select-none"
+          />
         )}
       </button>
     );
   };
 
+  // A grid of rows of cells, which is the structure screen readers expect of
+  // `role="grid"`: it is what lets them announce a square's rank and file and
+  // move by row and column. The buttons sit inside the cells, because a
+  // button may not itself take the gridcell role.
   return (
     <div
       ref={boardRef}
       role="grid"
       aria-label="Chess board"
-      className="board-frame relative grid grid-cols-8 overflow-hidden rounded-lg shadow-2xl ring-4 ring-[#7a5230]"
+      className="board-frame relative flex flex-col overflow-hidden rounded-lg shadow-2xl ring-4 ring-[#7a5230]"
     >
-      {ROWS.map((row) => ROWS.map((col) => renderSquare(row, col)))}
+      {ROWS.map((row) => (
+        <div key={row} role="row" className="grid grid-cols-8">
+          {ROWS.map((col) => (
+            <div key={col} role="gridcell">
+              {renderSquare(row, col)}
+            </div>
+          ))}
+        </div>
+      ))}
       {hint && <HintArrow from={hint.from} to={hint.to} />}
     </div>
   );
