@@ -33,10 +33,14 @@ const describeMove = (move: Move): string => {
   const promoting = move.promotion
     ? `, and promote it to a ${PIECE_NAMES[move.promotion]}`
     : '';
+  // Name the rule, so a player who has never seen it has a term to look up.
+  const enPassantNote = move.enPassant
+    ? ' This special pawn capture is called en passant.'
+    : '';
 
   return `Move your ${PIECE_NAMES[move.piece.type]} from ${getSquareName(
     move.from,
-  )} to ${getSquareName(move.to)}${taking}${promoting}.`;
+  )} to ${getSquareName(move.to)}${taking}${promoting}.${enPassantNote}`;
 };
 
 /** One decimal and always a sign, the way engines report an advantage. */
