@@ -48,6 +48,27 @@ describe('incremental hash', () => {
     expect(checked).toBeGreaterThan(100);
   });
 
+  it('keeps its two halves unrelated', () => {
+    // The keys used to come from xorshift32 in lo/hi pairs, which made every
+    // hi a fixed linear function of its lo: one xorshift step. XOR-ing keys
+    // keeps that relation, so whole hashes had it too, and the 64-bit
+    // fingerprint carried only 32 bits. No position should show it now.
+    const step = (x: number) => {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      return x | 0;
+    };
+    let related = 0;
+    let checked = 0;
+    walk(new ChessGame(POSITIONS[1], { trackRepetition: false }), 2, (node) => {
+      if (step(node.getHashLo()) === node.getHashHi()) related += 1;
+      checked += 1;
+    });
+    expect(checked).toBeGreaterThan(100);
+    expect(related).toBe(0);
+  });
+
   it('is restored exactly when a move is taken back', () => {
     const game = new ChessGame(POSITIONS[1], { trackRepetition: false });
     const lo = game.getHashLo();
