@@ -61,10 +61,7 @@ export interface ChessGameController {
   canUndo: boolean;
   /** Whether the winning move is being shown to the player. */
   winMode: boolean;
-  /**
-   * The move to play, once win mode has found one for this position. While
-   * `isHinting` is still true it is the best found so far, and may change.
-   */
+  /** The move to play, once win mode has found one for this position. */
   hint: WinHint | null;
   /** True while the hint for the current position is still being searched. */
   isHinting: boolean;
@@ -139,11 +136,6 @@ export const useChessGame = (): ChessGameController => {
   const [hintResult, setHintResult] = useState<{
     position: GameState;
     hint: WinHint | null;
-    /**
-     * False while the search is still going deeper: the hint is the best move
-     * found so far, shown at once rather than after the whole search.
-     */
-    final: boolean;
   } | null>(null);
 
   const isThinking = state.currentPlayer === botColor && !state.gameOver;
@@ -400,16 +392,10 @@ export const useChessGame = (): ChessGameController => {
 
     const position = state;
     getRunner()
-      .requestAnalysis(game.toFEN(), {
-        history: game.getRepetitionHistory(),
-        onProgress: (analysis) => {
-          if (token !== hintToken.current) return;
-          setHintResult({ position, hint: toHint(game, analysis), final: false });
-        },
-      })
+      .requestAnalysis(game.toFEN(), { history: game.getRepetitionHistory() })
       .then((analysis) => {
         if (token !== hintToken.current) return;
-        setHintResult({ position, hint: analysis ? toHint(game, analysis) : null, final: true });
+        setHintResult({ position, hint: analysis ? toHint(game, analysis) : null });
       })
       .catch((error) => {
         console.error('Win mode analysis failed:', error);
@@ -430,7 +416,7 @@ export const useChessGame = (): ChessGameController => {
     canUndo: hasPlayerMove && !isThinking,
     winMode,
     hint,
-    isHinting: showsHint && !(isHintCurrent && hintResult.final),
+    isHinting: showsHint && !isHintCurrent,
     setWinMode,
     selectSquare,
     movePiece,

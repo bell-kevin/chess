@@ -552,12 +552,6 @@ export class ChessBot {
       maxDepth?: number;
       timeBudgetMs?: number;
       history?: PositionHashes;
-      /**
-       * Called with the best move so far each time a depth finishes, so a
-       * caller can show a hint straight away and refine it as the search goes
-       * deeper. The last call carries the same answer `analyse` returns.
-       */
-      onDepth?: (analysis: Analysis) => void;
     } = {},
   ): Analysis | null {
     const rootMoves = game.getLegalMoves(game.getCurrentPlayer());
@@ -591,16 +585,6 @@ export class ChessBot {
         } catch (error) {
           if (error instanceof SearchTimeout) break;
           throw error;
-        }
-        if (options.onDepth) {
-          const best = scored[0];
-          options.onDepth({
-            move: this.toCallerMove(best.move, rootMoves),
-            score: best.score,
-            mateIn: toMateIn(best.score),
-            depth,
-            line: best.line ?? [best.move],
-          });
         }
         // A forced mate is found; deeper search cannot improve on it.
         if (Math.abs(scored[0].score) > MATE_THRESHOLD) break;
