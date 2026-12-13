@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ChessGame, STARTING_FEN } from '../ChessGame';
-import { Analysis, ChessBot } from '../ChessBot';
+import { ChessBot } from '../ChessBot';
 import { analysePosition } from '../analysis';
 import { getSquareName, parseSquareName } from '../utils';
 import { Difficulty, Move } from '../types';
@@ -283,22 +283,6 @@ describe('analysis', () => {
     const game = new ChessGame('7k/1R6/8/8/8/8/8/R6K b - - 0 1');
     const analysis = new ChessBot('very-hard').analyse(game, { maxDepth: 4 });
     expect(analysis!.mateIn).toBeLessThan(0);
-  });
-
-  it('reports its best move at every depth, ending on its answer', () => {
-    const game = new ChessGame(STARTING_FEN);
-    const depths: number[] = [];
-    let last: Analysis | null = null;
-    const analysis = new ChessBot('very-hard').analyse(game, {
-      maxDepth: 5,
-      onDepth: (partial) => {
-        depths.push(partial.depth);
-        last = partial;
-      },
-    });
-
-    expect(depths).toEqual([1, 2, 3, 4, 5]);
-    expect(last).toEqual(analysis);
   });
 
   it('searches exactly as deep with a cached evaluation as without one', () => {

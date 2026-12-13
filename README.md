@@ -103,10 +103,6 @@ read notation:
 It says so plainly when a position is not winning: a mode that called every
 move a winning one would only be lying about the game you are in.
 
-The best move found so far appears within a few hundredths of a second and is
-refined as the search goes deeper; a small spinner under it shows that it is
-still checking, and the hint settles when the search is done.
-
 The hint search runs on a **worker of its own**, separate from the one the
 opponent thinks on, so asking for hints never delays the bot's own replies. A
 hint you have already moved past is abandoned outright rather than left running

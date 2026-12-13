@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { PROGRESS_MIN_DEPTH } from '../analysis';
-import { BotAnalysis } from '../botProtocol';
 import { createBotRunner } from '../botRunner';
 import { ChessBot } from '../ChessBot';
 import { ChessGame, STARTING_FEN } from '../ChessGame';
@@ -27,29 +25,6 @@ describe('bot runner', () => {
     // bot's own reply looking stale - that would strand the board on its turn.
     const move = await runner.requestMove(MATE_IN_ONE, 'hard', { timeBudgetMs: 200 });
     expect(move).not.toBeNull();
-
-    runner.dispose();
-  });
-
-  it('shows the best hint so far before the search is done', async () => {
-    const runner = createBotRunner();
-    const depths: number[] = [];
-    let latest: BotAnalysis | null = null;
-
-    const hint = await runner.requestAnalysis(STARTING_FEN, {
-      timeBudgetMs: 300,
-      onProgress: (analysis) => {
-        depths.push(analysis.depth);
-        latest = analysis;
-      },
-    });
-
-    // Nothing too shallow to trust, deeper each time, and the last one is
-    // the answer itself.
-    expect(depths.length).toBeGreaterThan(0);
-    expect(depths[0]).toBe(PROGRESS_MIN_DEPTH);
-    expect(depths).toEqual([...depths].sort((a, b) => a - b));
-    expect(latest).toEqual(hint);
 
     runner.dispose();
   });
