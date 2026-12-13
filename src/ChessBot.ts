@@ -244,8 +244,13 @@ const PROFILES: Record<Difficulty, DifficultyProfile> = {
  * a hint is only worth showing if it is the best move on the board.
  */
 const ANALYSIS_MAX_DEPTH = MAX_SEARCH_DEPTH;
-/** Cut from 2.5 seconds for the same reason as Very Hard's budget. */
-const ANALYSIS_TIME_BUDGET_MS = 1700;
+/**
+ * Twice Very Hard's own budget. The hint and the bot run the same search, so
+ * the side that thinks longer wins more: with less time than the bot (as it
+ * once had) win mode lost more games against Very Hard than it won, and with
+ * twice the time it scored about two thirds of the points (December 2026).
+ */
+const ANALYSIS_TIME_BUDGET_MS = PROFILES['very-hard'].timeBudgetMs * 2;
 
 /** Raised to unwind the search when the time budget runs out. */
 class SearchTimeout extends Error {}
