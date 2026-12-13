@@ -155,7 +155,7 @@ function App() {
   };
 
   return (
-    <div className="min-h-dvh bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-slate-100">
+    <div className="min-h-dvh overflow-x-clip bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-slate-100">
       {/*
         `justify-start` rather than `center`: a centred flex column clips its own
         overflow at the top on a short screen, hiding the header entirely.
@@ -171,10 +171,16 @@ function App() {
             <p className="text-sm text-slate-400">Play the AI · six difficulty levels</p>
           </header>
 
-          <div className="flex w-full max-w-[34rem] items-center justify-between gap-3 px-1">
+          {/*
+            On a portrait phone the status gets a line of its own above the two
+            trays: squeezed between them it wrapped, and the trays ran off the
+            screen. From `sm` up, and on a landscape phone where every pixel of
+            height counts, all three share one row with the status in the middle.
+          */}
+          <div className="grid w-full max-w-[34rem] grid-cols-2 items-center gap-x-3 gap-y-1 px-1 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] short:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
             <CapturedPieces moveHistory={state.moveHistory} color="white" />
             <p
-              className={`flex items-center gap-2 text-sm font-semibold sm:text-base ${status.tone}`}
+              className={`order-first col-span-2 flex items-center justify-center gap-2 text-center text-sm font-semibold sm:order-none sm:col-span-1 sm:max-w-56 sm:text-base short:order-none short:col-span-1 short:max-w-48 ${status.tone}`}
               role="status"
             >
               <status.Icon
@@ -183,7 +189,7 @@ function App() {
               />
               <span>{status.text}</span>
             </p>
-            <CapturedPieces moveHistory={state.moveHistory} color="black" />
+            <CapturedPieces moveHistory={state.moveHistory} color="black" align="end" />
           </div>
 
           <ChessBoard

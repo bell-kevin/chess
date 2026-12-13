@@ -31,10 +31,15 @@
    * fits a 320px phone in portrait and a short phone in landscape alike.
    * `dvh` tracks the visible viewport as mobile browser chrome slides away.
    */
+  /*
+   * 20.5rem is what sits above and below the board on a portrait phone,
+   * including the status line and the captured-piece trays, which there take
+   * two rows.
+   */
   .board-frame {
     --board-size: min(
       92vw,
-      calc(100dvh - 19rem),
+      calc(100dvh - 20.5rem),
       34rem
     );
     --square-size: calc(var(--board-size) / 8);

@@ -10,6 +10,11 @@ interface CapturedPiecesProps {
   moveHistory: Move[];
   /** Whose losses to show. */
   color: PieceColor;
+  /**
+   * Which edge of the bar the tray hugs. The right-hand tray mirrors the left,
+   * so each score sits on the inside, next to its own pieces.
+   */
+  align?: 'start' | 'end';
 }
 
 /**
@@ -26,16 +31,30 @@ const summariseCaptures = (moveHistory: Move[]) => {
   return { lost, advantage: (value(lost.black) - value(lost.white)) / 100 };
 };
 
-export const CapturedPieces = ({ moveHistory, color }: CapturedPiecesProps) => {
+export const CapturedPieces = ({ moveHistory, color, align = 'start' }: CapturedPiecesProps) => {
   const { lost, advantage } = summariseCaptures(moveHistory);
   const pieces = [...lost[color]].sort(
     (a, b) => CAPTURE_ORDER.indexOf(a) - CAPTURE_ORDER.indexOf(b),
   );
+  /*
+   * One picture per kind of piece with a count beside it, rather than one per
+   * piece: a full set of losses (eight pawns, plus any promoted queens) drawn
+   * piece by piece is wider than a phone, and ran off the screen.
+   */
+  const groups = CAPTURE_ORDER.map((type) => ({
+    type,
+    count: pieces.filter((piece) => piece === type).length,
+  })).filter((group) => group.count > 0);
   // A positive advantage favours White, so flip the sign when showing Black's.
   const lead = color === 'black' ? advantage : -advantage;
 
   return (
-    <div className="flex min-h-6 items-center gap-1" aria-live="polite">
+    <div
+      className={`flex min-h-6 min-w-0 flex-wrap items-center gap-1 ${
+        align === 'end' ? 'flex-row-reverse' : ''
+      }`}
+      aria-live="polite"
+    >
       <span className="sr-only">
         {pieces.length
           ? `${color} has lost: ${pieces.join(', ')}`
@@ -46,25 +65,32 @@ export const CapturedPieces = ({ moveHistory, color }: CapturedPiecesProps) => {
         captures sit on a strip of the board's light wood, where both colours
         read the way they do on the board itself.
       */}
-      {pieces.length > 0 && (
+      {groups.length > 0 && (
         <span
           aria-hidden="true"
-          className="flex items-center rounded-md bg-[#eeddc0] px-0.5 shadow-inner"
+          className="flex flex-wrap items-center gap-x-0.5 rounded-md bg-[#eeddc0] px-1 shadow-inner"
         >
-          {pieces.map((type, index) => (
-            <img
-              key={`${type}-${index}`}
-              src={pieceImage(color, type)}
-              alt=""
-              draggable={false}
-              // Overlapped like a hand of cards, so a long list stays short.
-              className={`h-5 w-5 select-none ${index > 0 ? '-ml-1.5' : ''}`}
-            />
+          {groups.map(({ type, count }) => (
+            <span key={type} className="flex items-end">
+              <img
+                src={pieceImage(color, type)}
+                alt=""
+                draggable={false}
+                className="h-5 w-5 select-none"
+              />
+              {count > 1 && (
+                <span className="-ml-0.5 mb-px text-[0.625rem] font-bold leading-none text-slate-700">
+                  {count}
+                </span>
+              )}
+            </span>
           ))}
         </span>
       )}
       {lead > 0 && (
-        <span className="text-xs font-semibold text-slate-400">+{lead}</span>
+        <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-300">
+          +{lead}
+        </span>
       )}
     </div>
   );
