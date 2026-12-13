@@ -44,8 +44,14 @@ export interface BotRequest {
    * coming.
    */
   history?: PositionHashes;
+  /**
+   * `'analyse'` only: also send the best move so far as each depth finishes,
+   * as `'analyse-progress'` replies, before the final answer.
+   */
+  progress?: boolean;
 }
 
 export type BotResponse =
   | { id: number; kind: 'move'; move: BotMove | null; error?: string }
-  | { id: number; kind: 'analyse'; analysis: BotAnalysis | null; error?: string };
+  | { id: number; kind: 'analyse'; analysis: BotAnalysis | null; error?: string }
+  | { id: number; kind: 'analyse-progress'; analysis: BotAnalysis; error?: undefined };

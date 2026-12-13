@@ -16,6 +16,16 @@ export interface SearchOptions {
   history?: PositionHashes;
 }
 
+/** What a hint request can carry besides `SearchOptions`. */
+export interface AnalysisOptions extends SearchOptions {
+  /**
+   * Called with the best move so far each time the search finishes another
+   * depth, before the promise resolves with the final one. Never called for a
+   * request that has been superseded.
+   */
+  onProgress?: (analysis: BotAnalysis) => void;
+}
+
 export interface BotRunner {
   /**
    * Resolves with the bot's move, or `null` if the position has none. Only the
@@ -33,7 +43,7 @@ export interface BotRunner {
    * of it - win mode's hint. Superseded requests resolve to `null` exactly as
    * `requestMove` does.
    */
-  requestAnalysis(fen: string, options?: SearchOptions): Promise<BotAnalysis | null>;
+  requestAnalysis(fen: string, options?: AnalysisOptions): Promise<BotAnalysis | null>;
   dispose(): void;
 }
 
@@ -51,7 +61,10 @@ const spawnWorker = (): Worker | null => {
 
 interface Channel {
   /** Sends a request, superseding anything still in flight on this channel. */
-  send(request: Omit<BotRequest, 'id'>): Promise<BotResult>;
+  send(
+    request: Omit<BotRequest, 'id'>,
+    onProgress?: (analysis: BotAnalysis) => void,
+  ): Promise<BotResult>;
   dispose(): void;
 }
 
@@ -84,6 +97,7 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
   interface PendingRequest {
     request: BotRequest;
     resolve: (result: BotResult) => void;
+    onProgress?: (analysis: BotAnalysis) => void;
   }
   const pending = new Map<number, PendingRequest>();
 
@@ -93,12 +107,23 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
    * Runs the search in place, for browsers without workers and for requests
    * stranded by a worker that has failed.
    */
-  const runLocally = (request: BotRequest): BotResult => {
+  const runLocally = (
+    request: BotRequest,
+    onProgress?: (analysis: BotAnalysis) => void,
+  ): BotResult => {
     const { id, kind, fen, difficulty, timeBudgetMs, history } = request;
 
     let result: BotResult;
     if (kind === 'analyse') {
-      result = analysePosition(fen, timeBudgetMs, history);
+      result = analysePosition(
+        fen,
+        timeBudgetMs,
+        history,
+        onProgress &&
+          ((analysis) => {
+            if (id === latest) onProgress(analysis);
+          }),
+      );
     } else {
       localBot.setDifficulty(difficulty);
       const move = localBot.findBestMove(
@@ -117,6 +142,11 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
   const listen = (instance: Worker) => {
     instance.onmessage = (event: MessageEvent<BotResponse>) => {
       const response = event.data;
+      if (response.kind === 'analyse-progress') {
+        // The request stays pending: its final answer is still to come.
+        if (response.id === latest) pending.get(response.id)?.onProgress?.(response.analysis);
+        return;
+      }
       const entry = pending.get(response.id);
       pending.delete(response.id);
       if (response.error) console.error('Chess bot worker failed:', response.error);
@@ -134,7 +164,9 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
       // requests take the local path because `worker` is now null.
       const stranded = [...pending.values()];
       pending.clear();
-      for (const entry of stranded) entry.resolve(runLocally(entry.request));
+      for (const entry of stranded) {
+        entry.resolve(runLocally(entry.request, entry.onProgress));
+      }
     };
   };
 
@@ -154,7 +186,7 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
   };
 
   return {
-    send(draft) {
+    send(draft, onProgress) {
       const request: BotRequest = { ...draft, id: nextId++ };
       latest = request.id;
 
@@ -170,13 +202,13 @@ const createChannel = ({ restartWhenSuperseded }: ChannelOptions): Channel => {
       if (!active) {
         // Yield first so the "thinking" indicator gets a chance to paint.
         return new Promise((resolve) => {
-          setTimeout(() => resolve(runLocally(request)), 0);
+          setTimeout(() => resolve(runLocally(request, onProgress)), 0);
         });
       }
 
       const instance = active;
       return new Promise((resolve) => {
-        pending.set(request.id, { request, resolve });
+        pending.set(request.id, { request, resolve, onProgress });
         instance.postMessage(request);
       });
     },
@@ -209,15 +241,20 @@ export const createBotRunner = (): BotRunner => {
       >;
     },
 
-    requestAnalysis(fen, options = {}) {
+    requestAnalysis(fen, { onProgress, ...options } = {}) {
       // The difficulty is carried for the shape of the request only: a hint is
-      // always searched at full strength.
-      return hints.send({
-        kind: 'analyse',
-        fen,
-        difficulty: 'very-hard',
-        ...options,
-      }) as Promise<BotAnalysis | null>;
+      // always searched at full strength. The callback stays on this side of
+      // the worker boundary, which cannot carry a function.
+      return hints.send(
+        {
+          kind: 'analyse',
+          fen,
+          difficulty: 'very-hard',
+          progress: onProgress !== undefined,
+          ...options,
+        },
+        onProgress,
+      ) as Promise<BotAnalysis | null>;
     },
 
     dispose() {

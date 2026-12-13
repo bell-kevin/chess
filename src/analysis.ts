@@ -1,7 +1,14 @@
-import { ChessBot } from './ChessBot';
+import { Analysis, ChessBot } from './ChessBot';
 import { ChessGame } from './ChessGame';
 import { BotAnalysis } from './botProtocol';
 import { Move, PositionHashes } from './types';
+
+/**
+ * The shallowest depth worth showing as a hint while the search goes on. The
+ * first few plies are done within milliseconds and can still change their mind,
+ * so they are not worth flashing up.
+ */
+export const PROGRESS_MIN_DEPTH = 4;
 
 /**
  * Works out the strongest move in a position and packages it for win mode.
@@ -17,11 +24,27 @@ export const analysePosition = (
   fen: string,
   timeBudgetMs?: number,
   history?: PositionHashes,
+  /**
+   * Called with the best move so far as each depth from `PROGRESS_MIN_DEPTH`
+   * finishes, so win mode can show a hint long before the search is done.
+   */
+  onProgress?: (analysis: BotAnalysis) => void,
 ): BotAnalysis | null => {
   const game = new ChessGame(fen, { trackRepetition: false });
-  const analysis = new ChessBot('very-hard').analyse(game, { timeBudgetMs, history });
-  if (!analysis) return null;
+  const analysis = new ChessBot('very-hard').analyse(game, {
+    timeBudgetMs,
+    history,
+    onDepth: onProgress
+      ? (partial) => {
+          if (partial.depth >= PROGRESS_MIN_DEPTH) onProgress(toBotAnalysis(fen, partial));
+        }
+      : undefined,
+  });
+  return analysis ? toBotAnalysis(fen, analysis) : null;
+};
 
+/** Packages a search result as plain data, with the line in notation. */
+const toBotAnalysis = (fen: string, analysis: Analysis): BotAnalysis => {
   return {
     move: {
       from: analysis.move.from,

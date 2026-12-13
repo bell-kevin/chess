@@ -6,6 +6,7 @@ import { getSquareName, PIECE_NAMES } from './utils';
 
 interface WinModePanelProps {
   enabled: boolean;
+  /** The move to recommend; the best so far while `isHinting` is true. */
   hint: WinHint | null;
   /** True while the hint for this position is still being searched. */
   isHinting: boolean;
@@ -137,14 +138,16 @@ export const WinModePanel = ({
       )}
 
       {enabled && (
-        <div className="mt-3" aria-live="polite">
+        // Busy while the search refines its hint, so a screen reader announces
+        // the settled move once rather than every improvement along the way.
+        <div className="mt-3" aria-live="polite" aria-busy={isHinting}>
           {gameOver ? (
             <p className="text-xs text-slate-400">
               The game is over. Start a new one for your next hint.
             </p>
           ) : !isPlayersTurn ? (
             <p className="text-xs text-slate-400">Waiting for the bot to move…</p>
-          ) : isHinting ? (
+          ) : isHinting && !hint ? (
             <p className="flex items-center gap-2 text-xs text-slate-300">
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
               Finding your best move…
@@ -182,10 +185,17 @@ export const WinModePanel = ({
                   </span>
                 </p>
               )}
-              {hint.depth > 0 && (
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Searched {hint.depth} plies deep, ignoring the difficulty setting.
+              {isHinting ? (
+                <p className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                  Searched {hint.depth} plies so far; checking deeper…
                 </p>
+              ) : (
+                hint.depth > 0 && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Searched {hint.depth} plies deep, ignoring the difficulty setting.
+                  </p>
+                )
               )}
             </>
           ) : (

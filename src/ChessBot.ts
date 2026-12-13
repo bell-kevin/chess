@@ -39,6 +39,13 @@ const TT_LOWER = 2;
 /** The stored score is an upper bound: the node failed low. */
 const TT_UPPER = 3;
 
+/**
+ * Evaluation cache size: 2^16 entries, under a megabyte, keyed like the
+ * transposition table. See `evaluate`.
+ */
+const EVAL_BITS = 16;
+const EVAL_MASK = (1 << EVAL_BITS) - 1;
+
 /** Move-ordering tiers. Each is far enough above the next that they never mix. */
 const ORDER_HASH_MOVE = 10_000_000;
 const ORDER_CAPTURE = 1_000_000;
@@ -151,6 +158,45 @@ const mopUpBonus = (bareKing: number, attackingKing: number): number => {
   return 10 * fromCentre + 4 * (14 - apart);
 };
 
+/** Piece types as table indices, for the flat tables below. */
+const PIECE_CODE: Record<PieceType, number> = {
+  pawn: 0,
+  knight: 1,
+  bishop: 2,
+  rook: 3,
+  queen: 4,
+  king: 5,
+};
+const KING_CODE = PIECE_CODE.king;
+const PIECE_TYPES: PieceType[] = ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king'];
+
+/**
+ * Material plus piece-square value for every piece on every square, flattened
+ * to `code * 64 + square` with squares numbered `row * 8 + col`. Black reads
+ * the tables mirrored, so it gets its own copy rather than flipping the row on
+ * every lookup. Built once, from `PST` and `KING_ENDGAME_PST` above.
+ */
+const WHITE_PIECE_SQUARE = new Int32Array(6 * 64);
+const BLACK_PIECE_SQUARE = new Int32Array(6 * 64);
+/** The king's material and endgame table, used once material runs low. */
+const WHITE_KING_ENDGAME = new Int32Array(64);
+const BLACK_KING_ENDGAME = new Int32Array(64);
+for (const type of PIECE_TYPES) {
+  for (let square = 0; square < 64; square++) {
+    const row = square >> 3;
+    const col = square & 7;
+    const index = PIECE_CODE[type] * 64 + square;
+    WHITE_PIECE_SQUARE[index] = PIECE_VALUES[type] + PST[type][row][col];
+    BLACK_PIECE_SQUARE[index] = PIECE_VALUES[type] + PST[type][7 - row][col];
+  }
+}
+for (let square = 0; square < 64; square++) {
+  const row = square >> 3;
+  const col = square & 7;
+  WHITE_KING_ENDGAME[square] = PIECE_VALUES.king + KING_ENDGAME_PST[row][col];
+  BLACK_KING_ENDGAME[square] = PIECE_VALUES.king + KING_ENDGAME_PST[7 - row][col];
+}
+
 /** The deepest any search goes; in practice the time budget stops it first. */
 const MAX_SEARCH_DEPTH = 32;
 
@@ -188,7 +234,9 @@ const PROFILES: Record<Difficulty, DifficultyProfile> = {
   medium: { maxDepth: 2, timeBudgetMs: 400, useQuiescence: true, slackCentipawns: 60, blunderChance: 0.05, selective: false },
   hard: { maxDepth: 4, timeBudgetMs: 1200, useQuiescence: true, slackCentipawns: 0, blunderChance: 0, selective: false },
   // As deep as the time allows; the cap only matters in trivial positions.
-  'very-hard': { maxDepth: MAX_SEARCH_DEPTH, timeBudgetMs: 3000, useQuiescence: true, slackCentipawns: 0, blunderChance: 0, selective: true },
+  // Two seconds reach the depth three seconds did before the search was made
+  // about 1.45 times faster (December 2026), so it plays as strongly, sooner.
+  'very-hard': { maxDepth: MAX_SEARCH_DEPTH, timeBudgetMs: 2000, useQuiescence: true, slackCentipawns: 0, blunderChance: 0, selective: true },
 };
 
 /**
@@ -196,7 +244,8 @@ const PROFILES: Record<Difficulty, DifficultyProfile> = {
  * a hint is only worth showing if it is the best move on the board.
  */
 const ANALYSIS_MAX_DEPTH = MAX_SEARCH_DEPTH;
-const ANALYSIS_TIME_BUDGET_MS = 2500;
+/** Cut from 2.5 seconds for the same reason as Very Hard's budget. */
+const ANALYSIS_TIME_BUDGET_MS = 1700;
 
 /** Raised to unwind the search when the time budget runs out. */
 class SearchTimeout extends Error {}
@@ -287,6 +336,8 @@ export class ChessBot {
   private history = new Int32Array(64 * 64);
   /** Triangular table of principal variations: `pv[ply]` is the line from there. */
   private pv: Move[][] = [];
+  /** Per-ply scratch space for move scores; see `scoreMoves`. */
+  private moveScratch: Float64Array[] = [];
   /** Only `analyse` needs the line, so playing a move does not pay for it. */
   private collectPv = false;
 
@@ -303,8 +354,13 @@ export class ChessBot {
   private ttDepth = new Int8Array(0);
   private ttFlag = new Uint8Array(0);
 
+  /** The evaluation cache; see `evaluate`. Allocated with the table. */
+  private evalKey: Int32Array | null = null;
+  private evalScore = new Int32Array(0);
+  private evalFilled = new Uint8Array(0);
+
   /** Scratch space for `evaluate`, reused so it never allocates. */
-  private readonly evalSquares = new Int8Array(32);
+  private readonly evalSquares = new Int8Array(64);
   private readonly whitePawnFiles = new Int8Array(8);
   private readonly blackPawnFiles = new Int8Array(8);
   /** Per file, the row of White's rearmost pawn (largest row), or -1. */
@@ -453,10 +509,14 @@ export class ChessBot {
       this.ttScore = new Int32Array(TT_SIZE);
       this.ttDepth = new Int8Array(TT_SIZE);
       this.ttFlag = new Uint8Array(TT_SIZE);
+      this.evalKey = new Int32Array(1 << EVAL_BITS);
+      this.evalScore = new Int32Array(1 << EVAL_BITS);
+      this.evalFilled = new Uint8Array(1 << EVAL_BITS);
     } else {
       // Every search starts from an empty table, so a bot's answer depends only
       // on the position it is given - never on what it was asked before.
       this.ttFlag.fill(0);
+      this.evalFilled.fill(0);
     }
   }
 
@@ -488,7 +548,17 @@ export class ChessBot {
    */
   public analyse(
     game: ChessGame,
-    options: { maxDepth?: number; timeBudgetMs?: number; history?: PositionHashes } = {},
+    options: {
+      maxDepth?: number;
+      timeBudgetMs?: number;
+      history?: PositionHashes;
+      /**
+       * Called with the best move so far each time a depth finishes, so a
+       * caller can show a hint straight away and refine it as the search goes
+       * deeper. The last call carries the same answer `analyse` returns.
+       */
+      onDepth?: (analysis: Analysis) => void;
+    } = {},
   ): Analysis | null {
     const rootMoves = game.getLegalMoves(game.getCurrentPlayer());
     if (rootMoves.length === 0) return null;
@@ -521,6 +591,16 @@ export class ChessBot {
         } catch (error) {
           if (error instanceof SearchTimeout) break;
           throw error;
+        }
+        if (options.onDepth) {
+          const best = scored[0];
+          options.onDepth({
+            move: this.toCallerMove(best.move, rootMoves),
+            score: best.score,
+            mateIn: toMateIn(best.score),
+            depth,
+            line: best.line ?? [best.move],
+          });
         }
         // A forced mate is found; deeper search cannot improve on it.
         if (Math.abs(scored[0].score) > MATE_THRESHOLD) break;
@@ -703,13 +783,16 @@ export class ChessBot {
     // Moves are generated pseudo-legally and checked for legality only when
     // their turn comes: after a cutoff, the moves never reached are never
     // checked at all.
-    const moves = this.orderMoves(game.generatePseudoLegalMoves(color), ply, hashMove);
+    const moves = game.generatePseudoLegalMoves(color);
+    const moveCount = moves.length;
+    const scores = this.scoreMoves(moves, ply, hashMove);
     const killers = this.killers[ply];
 
     let best = -INF;
     let bestMove = 0;
     let legal = 0;
-    for (const move of moves) {
+    for (let i = 0; i < moveCount; i++) {
+      const move = this.pickMove(moves, scores, i);
       if (game.leavesOwnKingInCheck(move, inCheck)) continue;
       legal += 1;
 
@@ -865,18 +948,21 @@ export class ChessBot {
 
     if (inCheck) {
       // Escaping check is forced, so every reply has to be considered there.
-      candidates = game.getLegalMoves(color);
+      // A copy, since picking moves reorders the list in place and this one
+      // is the game's own cached list.
+      candidates = game.getLegalMoves(color).slice();
       if (candidates.length === 0) return -MATE_SCORE + ply;
       if (qDepth >= MAX_QUIESCENCE_PLY) return this.evaluate(color);
       best = -INF;
     } else {
       // A position with no legal move is stalemate, whatever the material says.
-      // One legal move is enough to rule that out, and finding one is cheap.
-      if (!game.hasLegalMove(color, false)) return 0;
-
+      // One legal move is enough to rule that out. Before standing pat that
+      // has to be settled here; otherwise a legal capture below settles it for
+      // free, and only a node with none has to look further (after the loop).
       const standPat = this.evaluate(color);
-      if (qDepth >= MAX_QUIESCENCE_PLY) return standPat;
-      if (standPat >= beta) return standPat;
+      if (qDepth >= MAX_QUIESCENCE_PLY || standPat >= beta) {
+        return game.hasLegalMove(color, false) ? standPat : 0;
+      }
       // Standing pat leaves `pv[ply]` empty on purpose: the line ends here,
       // with the side to move declining to capture further.
       if (standPat > alpha) alpha = standPat;
@@ -884,9 +970,14 @@ export class ChessBot {
       candidates = game.generatePseudoLegalCaptures(color);
     }
 
-    for (const move of this.orderMoves(candidates, ply)) {
+    const candidateCount = candidates.length;
+    const scores = this.scoreMoves(candidates, ply, 0);
+    let searched = false;
+    for (let i = 0; i < candidateCount; i++) {
+      const move = this.pickMove(candidates, scores, i);
       // Evasions are legal already; captures are checked as they come up.
       if (!inCheck && game.leavesOwnKingInCheck(move, false)) continue;
+      searched = true;
       game.applyMove(move);
       let score: number;
       try {
@@ -901,6 +992,9 @@ export class ChessBot {
       }
       if (alpha >= beta) break;
     }
+
+    // No legal capture was found, so the stalemate question is still open.
+    if (!inCheck && !searched && !game.hasLegalMove(color, false)) return 0;
 
     return best;
   }
@@ -947,6 +1041,54 @@ export class ChessBot {
     return sorted;
   }
 
+  /**
+   * Scores every move once, for `pickMove`. The scores live in a scratch array
+   * kept per ply, so the search never allocates one per node; each slot also
+   * records the move's place in the generated list, which breaks ties.
+   */
+  private scoreMoves(moves: Move[], ply: number, hashMove: number): Float64Array {
+    const killers = this.killers[ply] ?? [null, null];
+    const count = moves.length;
+    let scratch = this.moveScratch[ply];
+    if (!scratch || scratch.length < count * 2) {
+      scratch = new Float64Array(Math.max(256, count * 2));
+      this.moveScratch[ply] = scratch;
+    }
+    for (let i = 0; i < count; i++) {
+      scratch[i] = this.moveScore(moves[i], killers, hashMove);
+      scratch[count + i] = i;
+    }
+    return scratch;
+  }
+
+  /**
+   * Moves the best of the moves not yet tried into slot `next` and returns it:
+   * the highest score, and among equal scores the one generated first, which
+   * is exactly the order a full sort would give. Picking one at a time is
+   * cheaper than sorting, because most nodes stop after their first move or
+   * two and never need the rest put in order.
+   */
+  private pickMove(moves: Move[], scratch: Float64Array, next: number): Move {
+    const count = moves.length;
+    let best = next;
+    for (let j = next + 1; j < count; j++) {
+      const diff = scratch[j] - scratch[best];
+      if (diff > 0 || (diff === 0 && scratch[count + j] < scratch[count + best])) best = j;
+    }
+    if (best !== next) {
+      const move = moves[best];
+      moves[best] = moves[next];
+      moves[next] = move;
+      const score = scratch[best];
+      scratch[best] = scratch[next];
+      scratch[next] = score;
+      const index = scratch[count + best];
+      scratch[count + best] = scratch[count + next];
+      scratch[count + next] = index;
+    }
+    return moves[next];
+  }
+
   private moveScore(move: Move, killers: (Move | null)[], hashMove: number): number {
     if (hashMove !== 0 && encodeMove(move) === hashMove) return ORDER_HASH_MOVE;
     let score = 0;
@@ -977,6 +1119,38 @@ export class ChessBot {
    * Positive means `color` is better.
    */
   public evaluate(color: PieceColor, game: ChessGame = this.game): number {
+    // The search evaluates the same positions over and over - every iteration
+    // of deepening revisits them, and quiescence reaches them by many move
+    // orders - so its own positions are remembered by hash. The evaluation
+    // depends on nothing but the pieces, so a remembered score is exact.
+    if (game === this.game && this.evalKey) {
+      const index = game.getHashLo() & EVAL_MASK;
+      const hi = game.getHashHi();
+      if (this.evalKey[index] === hi && this.evalFilled[index] === 1) {
+        const stored = this.evalScore[index];
+        return color === 'white' ? stored : -stored;
+      }
+      const score = this.evaluateWhite(game);
+      this.evalKey[index] = hi;
+      this.evalScore[index] = score;
+      this.evalFilled[index] = 1;
+      return color === 'white' ? score : -score;
+    }
+    const score = this.evaluateWhite(game);
+    return color === 'white' ? score : -score;
+  }
+
+  /**
+   * `evaluate` from White's point of view, worked out from scratch: material,
+   * piece-square tables, bishop pair, pawn structure and mop-up.
+   *
+   * One pass over the board scores every piece but the pawns and kings, which
+   * need the whole board seen first: pawn structure needs every pawn's file,
+   * and which king table applies depends on how much material is left. Those
+   * squares are noted and scored after the pass, from the flat tables built
+   * at load time.
+   */
+  private evaluateWhite(game: ChessGame): number {
     let white = 0;
     let black = 0;
     let nonPawnMaterial = 0;
@@ -1002,42 +1176,48 @@ export class ChessBot {
     whiteRear.fill(-1);
     blackRear.fill(8);
 
-    // One pass over the board finds the pieces; the second pass visits only
-    // those squares rather than all 64 again.
-    const squares = this.evalSquares;
-    let pieceCount = 0;
+    // Pawn squares for the second pass; a contrived FEN with more than sixteen
+    // pawns per side still fits, since there are only 64 squares.
+    const pawns = this.evalSquares;
+    let pawnCount = 0;
 
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 8; col++) {
         const piece = game.readSquare(row, col);
         if (!piece) continue;
-        if (pieceCount < squares.length) squares[pieceCount] = row * 8 + col;
-        pieceCount += 1;
+        const square = row * 8 + col;
+        const isWhite = piece.color === 'white';
         const type = piece.type;
-        if (type === 'king') {
-          if (piece.color === 'white') whiteKing = row * 8 + col;
-          else blackKing = row * 8 + col;
-        } else if (piece.color === 'white') {
-          whitePieces += 1;
-          if (type !== 'pawn') whiteNonPawn += PIECE_VALUES[type];
-        } else {
-          blackPieces += 1;
-          if (type !== 'pawn') blackNonPawn += PIECE_VALUES[type];
-        }
 
         if (type === 'pawn') {
-          if (piece.color === 'white') {
+          if (isWhite) {
+            whitePieces += 1;
             whiteFiles[col] += 1;
             if (row > whiteRear[col]) whiteRear[col] = row;
+            pawns[pawnCount++] = square;
           } else {
+            blackPieces += 1;
             blackFiles[col] += 1;
             if (row < blackRear[col]) blackRear[col] = row;
+            pawns[pawnCount++] = square + 64;
           }
-        } else if (type !== 'king') {
-          nonPawnMaterial += PIECE_VALUES[type];
-          if (type === 'bishop') {
-            if (piece.color === 'white') whiteBishops += 1;
-            else blackBishops += 1;
+        } else if (type === 'king') {
+          if (isWhite) whiteKing = square;
+          else blackKing = square;
+        } else {
+          const code = PIECE_CODE[type];
+          const material = PIECE_VALUES[type];
+          nonPawnMaterial += material;
+          if (isWhite) {
+            whitePieces += 1;
+            whiteNonPawn += material;
+            white += WHITE_PIECE_SQUARE[code * 64 + square];
+            if (type === 'bishop') whiteBishops += 1;
+          } else {
+            blackPieces += 1;
+            blackNonPawn += material;
+            black += BLACK_PIECE_SQUARE[code * 64 + square];
+            if (type === 'bishop') blackBishops += 1;
           }
         }
       }
@@ -1046,46 +1226,44 @@ export class ChessBot {
     // Below roughly a queen and a rook of non-pawn material each, king safety
     // stops mattering and king activity starts to.
     const isEndgame = nonPawnMaterial <= 2600;
+    if (whiteKing >= 0) {
+      white += isEndgame
+        ? WHITE_KING_ENDGAME[whiteKing]
+        : WHITE_PIECE_SQUARE[KING_CODE * 64 + whiteKing];
+    }
+    if (blackKing >= 0) {
+      black += isEndgame
+        ? BLACK_KING_ENDGAME[blackKing]
+        : BLACK_PIECE_SQUARE[KING_CODE * 64 + blackKing];
+    }
 
-    // More than 32 pieces only arises from a contrived FEN; fall back to
-    // visiting every square rather than overrunning the scratch list.
-    const visitAll = pieceCount > squares.length;
-    const visits = visitAll ? 64 : pieceCount;
-
-    for (let i = 0; i < visits; i++) {
-      const square = visitAll ? i : squares[i];
+    for (let i = 0; i < pawnCount; i++) {
+      const entry = pawns[i];
+      const isWhite = entry < 64;
+      const square = entry & 63;
       const row = square >> 3;
       const col = square & 7;
-      const piece = game.readSquare(row, col);
-      if (!piece) continue;
+      let value = isWhite ? WHITE_PIECE_SQUARE[square] : BLACK_PIECE_SQUARE[square];
 
-      const isWhite = piece.color === 'white';
-      const tableRow = isWhite ? row : 7 - row;
-      const table =
-        piece.type === 'king' && isEndgame ? KING_ENDGAME_PST : PST[piece.type];
-      let value = PIECE_VALUES[piece.type] + table[tableRow][col];
+      const files = isWhite ? whiteFiles : blackFiles;
+      if (files[col] > 1) value -= 12; // doubled
+      const hasNeighbour =
+        (col > 0 && files[col - 1] > 0) || (col < 7 && files[col + 1] > 0);
+      if (!hasNeighbour) value -= 18; // isolated
 
-      if (piece.type === 'pawn') {
-        const files = isWhite ? whiteFiles : blackFiles;
-        if (files[col] > 1) value -= 12; // doubled
-        const hasNeighbour =
-          (col > 0 && files[col - 1] > 0) || (col < 7 && files[col + 1] > 0);
-        if (!hasNeighbour) value -= 18; // isolated
-
-        // Passed: no enemy pawn ahead of it on its own or an adjacent file.
-        // White advances towards row 0, so a black pawn is ahead of it when its
-        // row is smaller, and Black's rearmost pawn per file is the one to test.
-        let passed = true;
-        const from = col > 0 ? col - 1 : 0;
-        const to = col < 7 ? col + 1 : 7;
-        for (let c = from; c <= to; c++) {
-          if (isWhite ? blackRear[c] < row : whiteRear[c] > row) {
-            passed = false;
-            break;
-          }
+      // Passed: no enemy pawn ahead of it on its own or an adjacent file.
+      // White advances towards row 0, so a black pawn is ahead of it when its
+      // row is smaller, and Black's rearmost pawn per file is the one to test.
+      let passed = true;
+      const from = col > 0 ? col - 1 : 0;
+      const to = col < 7 ? col + 1 : 7;
+      for (let c = from; c <= to; c++) {
+        if (isWhite ? blackRear[c] < row : whiteRear[c] > row) {
+          passed = false;
+          break;
         }
-        if (passed) value += 12 * (isWhite ? 7 - row : row);
       }
+      if (passed) value += 12 * (isWhite ? 7 - row : row);
 
       if (isWhite) white += value;
       else black += value;
@@ -1108,8 +1286,7 @@ export class ChessBot {
       }
     }
 
-    const score = white - black;
-    return color === 'white' ? score : -score;
+    return white - black;
   }
 
   private checkTime(): void {

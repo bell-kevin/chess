@@ -66,13 +66,18 @@ const PIECE_INDEX: Record<PieceType, number> = {
 };
 
 const ZOBRIST = (() => {
-  let state = 0x9e3779b9;
+  // A Weyl sequence through MurmurHash3's finaliser. The halves have to be
+  // unrelated: with a linear generator such as xorshift, each `hi` key is a
+  // fixed linear function of the `lo` key drawn just before it, so every hash
+  // has `hi` = f(`lo`) and the 64-bit fingerprint carries only 32 bits. The
+  // multiplications here break that link.
+  let state = 0;
   const next = () => {
-    // xorshift32
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    return state | 0;
+    state = (state + 0x9e3779b9) | 0;
+    let z = state;
+    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
+    z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
+    return (z ^ (z >>> 16)) | 0;
   };
   const fill = (length: number) => {
     const lo = new Int32Array(length);

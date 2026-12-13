@@ -99,6 +99,15 @@ describe('win mode panel', () => {
     expect(markup).toContain('Shows you which piece to move where');
   });
 
+  it('shows the best move so far while it checks deeper', () => {
+    const markup = panel({ hint: hintFor('6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1'), isHinting: true });
+
+    expect(markup).toContain('Ra8#');
+    expect(markup).toContain('checking deeper');
+    expect(markup).not.toContain('Finding your best move');
+    expect(markup).toContain('aria-busy="true"');
+  });
+
   it('waits visibly rather than showing a stale move', () => {
     expect(panel({ isHinting: true })).toContain('Finding your best move');
     expect(panel({ isPlayersTurn: false })).toContain('Waiting for the bot');
