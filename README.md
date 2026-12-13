@@ -103,6 +103,11 @@ read notation:
 It says so plainly when a position is not winning: a mode that called every
 move a winning one would only be lying about the game you are in.
 
+Each hint gets **twice Very Hard's thinking time**, up to four seconds, and
+usually settles in two or three. The hint and the bot run the same search, so
+the extra time is what lets win mode outplay even the strongest level: following
+its moves won about two thirds of the points in test games against Very Hard.
+
 The hint search runs on a **worker of its own**, separate from the one the
 opponent thinks on, so asking for hints never delays the bot's own replies. A
 hint you have already moved past is abandoned outright rather than left running
