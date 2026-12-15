@@ -23,6 +23,7 @@ import { pgnResult, toPGN } from './pgn';
 import { PromotionDialog } from './PromotionDialog';
 import { CapturedPieces, MoveHistory } from './GamePanels';
 import { WinModePanel } from './WinModePanel';
+import { groupTurns } from './turns';
 import { NewGameSettings, useChessGame } from './useChessGame';
 import { Difficulty } from './types';
 
@@ -111,12 +112,17 @@ function App() {
             Icon: isThinking ? Loader2 : AlertCircle,
           };
     }
+    // In a multi-move game, which move of the turn this is: "2 of 2".
+    const count =
+      state.movesThisTurn > 1
+        ? ` (${state.movesThisTurn - state.movesLeftInTurn + 1} of ${state.movesThisTurn})`
+        : '';
     if (isThinking) {
-      return { text: 'Bot is thinking…', tone: 'text-violet-300', Icon: Loader2 };
+      return { text: `Bot is thinking…${count}`, tone: 'text-violet-300', Icon: Loader2 };
     }
     return state.currentPlayer === playerColor
-      ? { text: 'Your move', tone: 'text-sky-300', Icon: Crown }
-      : { text: 'Bot to move', tone: 'text-violet-300', Icon: Crown };
+      ? { text: `Your move${count}`, tone: 'text-sky-300', Icon: Crown }
+      : { text: `Bot to move${count}`, tone: 'text-violet-300', Icon: Crown };
   })();
 
   const chooseDifficulty = (value: Difficulty) => {
@@ -125,7 +131,8 @@ function App() {
   };
 
   const activeLabel = difficultyLabel(difficulty);
-  const fullMoves = Math.ceil(state.moveHistory.length / 2);
+  // Moves in the chess sense: one turn by each side, counted once.
+  const fullMoves = Math.ceil(groupTurns(state.moveHistory).length / 2);
 
   /** Starts a game from a pasted FEN; any problem with it is shown in the dialog. */
   const startFromPosition = (fen: string, color: typeof playerColor) => {
@@ -149,6 +156,7 @@ function App() {
         black: playerColor === 'black' ? 'Player' : bot,
         date: today,
         site: `${window.location.origin}${window.location.pathname}`,
+        movesPerTurn: state.movesPerTurn,
       }),
       fileName: `chess-${today.toISOString().slice(0, 10)}.pgn`,
     };
@@ -249,6 +257,7 @@ function App() {
               isHinting={isHinting}
               isPlayersTurn={state.currentPlayer === playerColor}
               gameOver={state.gameOver}
+              showLine={state.movesPerTurn === 1}
               onToggle={setWinMode}
             />
           </div>
@@ -276,6 +285,12 @@ function App() {
               <dt>Difficulty</dt>
               <dd className="font-medium text-slate-200">{activeLabel}</dd>
             </div>
+            {state.movesPerTurn > 1 && (
+              <div className="flex justify-between">
+                <dt>Moves per turn</dt>
+                <dd className="font-medium text-slate-200">{state.movesPerTurn}</dd>
+              </div>
+            )}
             <div className="flex justify-between">
               <dt>Move</dt>
               <dd className="font-medium text-slate-200">{state.fullmoveNumber}</dd>
@@ -300,6 +315,7 @@ function App() {
         <NewGameDialog
           playerColor={playerColor}
           difficulty={difficulty}
+          movesPerTurn={state.movesPerTurn}
           onStart={startNewGame}
           onClose={() => setDialog(null)}
         />

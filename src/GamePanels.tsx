@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Move, PieceColor, PieceType } from './types';
 import { pieceImage } from './pieces';
 import { PIECE_VALUES } from './utils';
+import { Turn, turnRows } from './turns';
 
 /** Heavier pieces first, so a capture list reads at a glance. */
 const CAPTURE_ORDER: PieceType[] = ['queen', 'rook', 'bishop', 'knight', 'pawn'];
@@ -109,12 +110,10 @@ export const MoveHistory = ({ moveHistory }: MoveHistoryProps) => {
     if (node) node.scrollTop = node.scrollHeight;
   }, [moveHistory.length]);
 
-  const pairs: { number: number; white?: Move; black?: Move }[] = [];
-  moveHistory.forEach((move, index) => {
-    const moveNumber = Math.floor(index / 2) + 1;
-    if (index % 2 === 0) pairs.push({ number: moveNumber, white: move });
-    else pairs[pairs.length - 1].black = move;
-  });
+  // One row per round of turns. In a multi-move game a turn's moves share
+  // its cell, so the list still reads as whose turn was whose.
+  const pairs = turnRows(moveHistory);
+  const sans = (turn?: Turn) => turn?.moves.map((move) => move.san).join(' ') ?? '';
 
   return (
     <section className="flex min-h-0 flex-col" aria-label="Move history">
@@ -133,8 +132,8 @@ export const MoveHistory = ({ moveHistory }: MoveHistoryProps) => {
               <span className="w-7 shrink-0 text-right text-slate-500">
                 {pair.number}.
               </span>
-              <span className="w-16 shrink-0">{pair.white?.san}</span>
-              <span className="w-16 shrink-0">{pair.black?.san ?? ''}</span>
+              <span className="min-w-16 flex-1">{sans(pair.white)}</span>
+              <span className="min-w-16 flex-1">{sans(pair.black)}</span>
             </li>
           ))}
         </ol>

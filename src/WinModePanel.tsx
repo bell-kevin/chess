@@ -12,6 +12,12 @@ interface WinModePanelProps {
   /** The bot is on the clock, so there is nothing to recommend yet. */
   isPlayersTurn: boolean;
   gameOver: boolean;
+  /**
+   * Whether to show the line the search expects after the hint. Off in a
+   * multi-move game, where it would label moves as the bot's that are really
+   * the player's next ones.
+   */
+  showLine?: boolean;
   onToggle: (on: boolean) => void;
 }
 
@@ -97,6 +103,7 @@ export const WinModePanel = ({
   isHinting,
   isPlayersTurn,
   gameOver,
+  showLine = true,
   onToggle,
 }: WinModePanelProps) => {
   const verdict = hint ? describeVerdict(hint) : null;
@@ -159,7 +166,7 @@ export const WinModePanel = ({
               <p className={`mt-2 text-xs font-semibold ${verdict?.tone}`}>
                 {verdict?.text}
               </p>
-              {hint.line.length > 1 && (
+              {showLine && hint.line.length > 1 && (
                 <p className="mt-2 text-xs text-slate-400">
                   <span className="font-semibold uppercase tracking-wider">Then</span>{' '}
                   <span className="font-mono text-slate-300">

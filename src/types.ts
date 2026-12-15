@@ -80,4 +80,10 @@ export interface GameState {
   enPassantTarget: Position | null;
   halfmoveClock: number;
   fullmoveNumber: number;
+  /** Moves each side makes per turn: 1 in ordinary chess. */
+  movesPerTurn: number;
+  /** How many moves the turn now being played allows (the game's first has one). */
+  movesThisTurn: number;
+  /** How many of those the side to move still has to make, this one included. */
+  movesLeftInTurn: number;
 }

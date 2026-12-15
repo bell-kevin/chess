@@ -40,6 +40,8 @@ export interface WinHint {
 export interface NewGameSettings {
   playerColor?: PieceColor;
   difficulty?: Difficulty;
+  /** 1 for ordinary chess; 2 or 3 for a multi-move game. */
+  movesPerTurn?: number;
 }
 
 export interface ChessGameController {
@@ -273,7 +275,7 @@ export const useChessGame = (): ChessGameController => {
       if (settings.playerColor) setPlayerColor(settings.playerColor);
       if (settings.difficulty) setDifficultyState(settings.difficulty);
       setStartFen(STARTING_FEN);
-      game.reset();
+      game.reset(STARTING_FEN, settings.movesPerTurn ?? game.getMovesPerTurn());
       setSelected(null);
       setPendingPromotion(null);
       sync();
@@ -309,6 +311,7 @@ export const useChessGame = (): ChessGameController => {
       playerColor,
       difficulty,
       winMode,
+      movesPerTurn: state.movesPerTurn,
     });
   }, [difficulty, playerColor, startFen, state, winMode]);
 
@@ -317,7 +320,9 @@ export const useChessGame = (): ChessGameController => {
 
   /**
    * Takes back the player's last move and the bot's reply to it, if it has
-   * made one, so the player always lands back on their own turn. As Black,
+   * made one, so the player always lands back on their own turn. In a
+   * multi-move game that is the bot's whole turn and the player's last move,
+   * which leaves the player that one move to make again. As Black,
    * the bot's opening move is never taken back on its own: there would be
    * nothing for the player to do but watch it play again.
    */
@@ -342,7 +347,9 @@ export const useChessGame = (): ChessGameController => {
     [invalidateSearch],
   );
 
-  // Drive the bot whenever it is its turn.
+  // Drive the bot whenever it is its turn. In a multi-move game the bot stays
+  // on the move after playing, so the move count re-runs this for its next one.
+  const movesPlayed = state.moveHistory.length;
   useEffect(() => {
     if (state.currentPlayer !== botColor || state.gameOver) return;
 
@@ -379,7 +386,16 @@ export const useChessGame = (): ChessGameController => {
     return () => {
       cancelled = true;
     };
-  }, [botColor, difficulty, game, getRunner, state.currentPlayer, state.gameOver, sync]);
+  }, [
+    botColor,
+    difficulty,
+    game,
+    getRunner,
+    movesPlayed,
+    state.currentPlayer,
+    state.gameOver,
+    sync,
+  ]);
 
   /**
    * Win mode: search the position from the player's side whenever it is their

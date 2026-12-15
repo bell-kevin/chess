@@ -100,9 +100,16 @@ const COLOR_CHOICES: { value: ColorChoice; label: string }[] = [
   { value: 'black', label: 'Black' },
 ];
 
+const MOVES_PER_TURN_CHOICES: { value: number; label: string; detail: string }[] = [
+  { value: 1, label: '1', detail: 'Normal' },
+  { value: 2, label: '2', detail: 'Double' },
+  { value: 3, label: '3', detail: 'Triple' },
+];
+
 interface NewGameDialogProps {
   playerColor: PieceColor;
   difficulty: Difficulty;
+  movesPerTurn: number;
   onStart: (settings: Required<NewGameSettings>) => void;
   onClose: () => void;
   /** Injectable for tests; decides the colour when the player picks Random. */
@@ -116,17 +123,19 @@ interface NewGameDialogProps {
 export const NewGameDialog = ({
   playerColor,
   difficulty,
+  movesPerTurn,
   onStart,
   onClose,
   random = Math.random,
 }: NewGameDialogProps) => {
   const [color, setColor] = useState<ColorChoice>(playerColor);
   const [level, setLevel] = useState<Difficulty>(difficulty);
+  const [perTurn, setPerTurn] = useState(movesPerTurn);
 
   const start = () => {
     const chosen: PieceColor =
       color === 'random' ? (random() < 0.5 ? 'white' : 'black') : color;
-    onStart({ playerColor: chosen, difficulty: level });
+    onStart({ playerColor: chosen, difficulty: level, movesPerTurn: perTurn });
   };
 
   return (
@@ -167,6 +176,34 @@ export const NewGameDialog = ({
           </button>
         ))}
       </div>
+
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Moves per turn
+      </h3>
+      <div className="mb-1 grid grid-cols-3 gap-2" role="group" aria-label="Moves per turn">
+        {MOVES_PER_TURN_CHOICES.map((choice) => (
+          <button
+            key={choice.value}
+            type="button"
+            onClick={() => setPerTurn(choice.value)}
+            aria-pressed={perTurn === choice.value}
+            aria-label={`${choice.label} per turn (${choice.detail})`}
+            className={`flex flex-col items-center rounded-xl border-2 px-2 py-1.5 transition ${
+              perTurn === choice.value
+                ? 'border-sky-500 bg-sky-500/15'
+                : 'border-slate-700 bg-slate-900/40 hover:border-sky-400 hover:bg-slate-700/60'
+            }`}
+          >
+            <span className="text-lg font-bold leading-tight">{choice.label}</span>
+            <span className="text-xs text-slate-400">{choice.detail}</span>
+          </button>
+        ))}
+      </div>
+      <p className="mb-5 text-xs text-slate-400">
+        {perTurn === 1
+          ? 'Ordinary chess: one move each.'
+          : `Each side makes ${perTurn} moves in a row before the other moves. A check ends the turn at once, and the first turn of the game is a single move.`}
+      </p>
 
       <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
         Difficulty

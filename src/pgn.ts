@@ -1,5 +1,6 @@
 import { STARTING_FEN } from './ChessGame';
 import { GameState, Move } from './types';
+import { groupTurns } from './turns';
 
 export type PgnResult = '1-0' | '0-1' | '1/2-1/2' | '*';
 
@@ -15,6 +16,8 @@ export interface PgnGame {
   date?: Date;
   /** Where the game was played, normally the page's address. */
   site?: string;
+  /** Moves per turn; above 1, the game is written in multi-move form. */
+  movesPerTurn?: number;
 }
 
 /** The PGN result for a game as it stands: `*` while it is still going. */
@@ -68,19 +71,25 @@ export const toPGN = (game: PgnGame): string => {
   if (!standardStart) {
     tags.push(tag('SetUp', '1'), tag('FEN', game.startFen.trim()));
   }
+  const movesPerTurn = game.movesPerTurn ?? 1;
+  if (movesPerTurn > 1) {
+    // Not a standard variant name: most chess programs will not replay this
+    // game, but the tag says why, and the moves still read clearly.
+    tags.push(tag('Variant', `Multi-move (${movesPerTurn} moves per turn)`));
+  }
 
-  // Number the moves from the position the game began in, which may be
-  // Black's turn and any move number.
+  // Number the turns from the position the game began in, which may be
+  // Black's turn and any move number. In ordinary chess each turn is one
+  // move, so this is the usual numbering; a multi-move turn lists its moves
+  // together, the way Marseillais chess is written.
   const fields = game.startFen.trim().split(/\s+/);
   let moveNumber = Number(fields[5] ?? 1) || 1;
-  let whiteToMove = fields[1] !== 'b';
   const tokens: string[] = [];
-  game.moves.forEach((move, index) => {
-    if (whiteToMove) tokens.push(`${moveNumber}.`);
+  groupTurns(game.moves).forEach((turn, index) => {
+    if (turn.color === 'white') tokens.push(`${moveNumber}.`);
     else if (index === 0) tokens.push(`${moveNumber}...`);
-    tokens.push(move.san ?? '?');
-    if (!whiteToMove) moveNumber += 1;
-    whiteToMove = !whiteToMove;
+    for (const move of turn.moves) tokens.push(move.san ?? '?');
+    if (turn.color === 'black') moveNumber += 1;
   });
   tokens.push(game.result);
 

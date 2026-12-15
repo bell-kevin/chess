@@ -140,6 +140,28 @@ interface UndoRecord {
   positionKey: string | null;
   hashLo: number;
   hashHi: number;
+  /** The multi-move turn counters as they stood before the move. */
+  movesLeftInTurn: number;
+  movesThisTurn: number;
+}
+
+/** The most moves a side may make in one turn in a multi-move game. */
+export const MAX_MOVES_PER_TURN = 3;
+
+/** Clamps a requested number of moves per turn to what the game supports. */
+export const normaliseMovesPerTurn = (value: unknown): number => {
+  const count = Math.floor(Number(value));
+  if (!Number.isFinite(count) || count < 1) return 1;
+  return Math.min(count, MAX_MOVES_PER_TURN);
+};
+
+export interface ChessGameOptions {
+  trackRepetition?: boolean;
+  /**
+   * How many moves a side makes before the other side moves: 1 for ordinary
+   * chess, 2 or 3 for a multi-move game. See `makeMove` for the rules.
+   */
+  movesPerTurn?: number;
 }
 
 /**
@@ -189,8 +211,16 @@ export class ChessGame {
   private hashLo = 0;
   private hashHi = 0;
 
-  constructor(fen: string = STARTING_FEN, options: { trackRepetition?: boolean } = {}) {
+  /** Moves a side makes per turn; 1 is ordinary chess. */
+  private movesPerTurn: number;
+  /** Moves the side to move may still make before the turn passes. */
+  private movesLeftInTurn = 1;
+  /** How many moves the current turn allows in all (the game's first has one). */
+  private movesThisTurn = 1;
+
+  constructor(fen: string = STARTING_FEN, options: ChessGameOptions = {}) {
     this.trackRepetition = options.trackRepetition ?? true;
+    this.movesPerTurn = normaliseMovesPerTurn(options.movesPerTurn ?? 1);
     const parsed = ChessGame.parseFEN(fen);
     this.board = parsed.board;
     this.currentPlayer = parsed.currentPlayer;
@@ -451,7 +481,14 @@ export class ChessGame {
       enPassantTarget: this.enPassantTarget ? { ...this.enPassantTarget } : null,
       halfmoveClock: this.halfmoveClock,
       fullmoveNumber: this.fullmoveNumber,
+      movesPerTurn: this.movesPerTurn,
+      movesThisTurn: this.movesThisTurn,
+      movesLeftInTurn: this.movesLeftInTurn,
     };
+  }
+
+  public getMovesPerTurn(): number {
+    return this.movesPerTurn;
   }
 
   public getCurrentPlayer(): PieceColor {
@@ -515,7 +552,10 @@ export class ChessGame {
   public clone(options: { trackRepetition?: boolean } = {}): ChessGame {
     const copy = new ChessGame(this.toFEN(), {
       trackRepetition: options.trackRepetition ?? false,
+      movesPerTurn: this.movesPerTurn,
     });
+    copy.movesLeftInTurn = this.movesLeftInTurn;
+    copy.movesThisTurn = this.movesThisTurn;
     copy.moveHistory = this.moveHistory.map((move) => ({ ...move }));
     if (copy.trackRepetition) {
       copy.positionCounts = new Map(this.positionCounts);
@@ -523,8 +563,15 @@ export class ChessGame {
     return copy;
   }
 
-  public reset(fen: string = STARTING_FEN): void {
+  /**
+   * Starts again from `fen`. `movesPerTurn` changes the kind of game; left
+   * out, the game keeps the number it had.
+   */
+  public reset(fen: string = STARTING_FEN, movesPerTurn: number = this.movesPerTurn): void {
     const parsed = ChessGame.parseFEN(fen);
+    this.movesPerTurn = normaliseMovesPerTurn(movesPerTurn);
+    this.movesLeftInTurn = 1;
+    this.movesThisTurn = 1;
     this.board = parsed.board;
     this.currentPlayer = parsed.currentPlayer;
     this.castlingRights = parsed.castlingRights;
@@ -1216,9 +1263,6 @@ export class ChessGame {
       candidates[0];
 
     this.applyMove(move);
-    if (this.trackRepetition) {
-      this.undoStack[this.undoStack.length - 1].positionKey = this.recordPosition();
-    }
 
     const opponentInCheck = this.isKingInCheck(this.currentPlayer);
     const opponentHasMoves = this.getLegalMoves(this.currentPlayer).length > 0;
@@ -1226,8 +1270,65 @@ export class ChessGame {
       ...move,
       san: this.toSAN(move, legalBefore, opponentInCheck, opponentInCheck && !opponentHasMoves),
     };
+
+    if (this.movesLeftInTurn > 1 && !opponentInCheck && this.continueTurn()) {
+      this.movesLeftInTurn -= 1;
+    } else {
+      this.movesLeftInTurn = this.movesPerTurn;
+      this.movesThisTurn = this.movesPerTurn;
+    }
+
+    if (this.trackRepetition) {
+      this.undoStack[this.undoStack.length - 1].positionKey = this.recordPosition();
+    }
     this.moveHistory.push(played);
     return played;
+  }
+
+  /**
+   * In a multi-move game, hands the move back to the side that has just
+   * moved, so it can make its next move of the turn. Returns `false`, and
+   * changes nothing, if that side would have no legal move, in which case
+   * the turn simply ends early.
+   *
+   * The rules follow Marseillais chess, the best-known game of this kind:
+   * a move that gives check ends the turn at once (so a side is never asked
+   * to move while its opponent is in check), and an en passant chance only
+   * survives when the double step was the last move of a turn. The game's
+   * very first turn is a single move, which keeps White's head start no
+   * bigger than in ordinary chess.
+   */
+  private continueTurn(): boolean {
+    const saved = {
+      enPassantTarget: this.enPassantTarget,
+      fullmoveNumber: this.fullmoveNumber,
+      hashLo: this.hashLo,
+      hashHi: this.hashHi,
+    };
+    const mover = getOppositeColor(this.currentPlayer);
+
+    if (this.enPassantTarget) {
+      this.hashLo ^= ZOBRIST.enPassantFile.lo[this.enPassantTarget.col];
+      this.hashHi ^= ZOBRIST.enPassantFile.hi[this.enPassantTarget.col];
+      this.enPassantTarget = null;
+    }
+    // The move number goes up once a full round of turns is done, not with
+    // each of Black's moves inside one.
+    if (mover === 'black') this.fullmoveNumber -= 1;
+    this.currentPlayer = mover;
+    this.hashLo ^= ZOBRIST.side.lo[0];
+    this.hashHi ^= ZOBRIST.side.hi[0];
+    this.invalidateCache();
+
+    if (this.getLegalMoves(mover).length > 0) return true;
+
+    this.enPassantTarget = saved.enPassantTarget;
+    this.fullmoveNumber = saved.fullmoveNumber;
+    this.hashLo = saved.hashLo;
+    this.hashHi = saved.hashHi;
+    this.currentPlayer = getOppositeColor(mover);
+    this.invalidateCache();
+    return false;
   }
 
   /** True when the move needs the player to pick a promotion piece. */
@@ -1275,6 +1376,8 @@ export class ChessGame {
       positionKey: null,
       hashLo: this.hashLo,
       hashHi: this.hashHi,
+      movesLeftInTurn: this.movesLeftInTurn,
+      movesThisTurn: this.movesThisTurn,
     };
 
     if (capturedAt) {
@@ -1372,6 +1475,8 @@ export class ChessGame {
     this.currentPlayer = record.movedPiece.color;
     this.hashLo = record.hashLo;
     this.hashHi = record.hashHi;
+    this.movesLeftInTurn = record.movesLeftInTurn;
+    this.movesThisTurn = record.movesThisTurn;
     this.invalidateCache();
   }
 
@@ -1558,7 +1663,10 @@ export class ChessGame {
       ? getSquareName(this.enPassantTarget as Position)
       : '-';
 
-    return `${placement}|${this.currentPlayer}|${rights || '-'}|${ep}`;
+    // Mid-turn in a multi-move game, how many moves the side has left is part
+    // of the position too.
+    const turn = this.movesPerTurn > 1 ? `|${this.movesLeftInTurn}` : '';
+    return `${placement}|${this.currentPlayer}|${rights || '-'}|${ep}${turn}`;
   }
 
   private hasEnPassantCapture(): boolean {

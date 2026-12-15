@@ -126,6 +126,14 @@ when you play Black, and Undo takes back your last move and the bot's reply.
   Chess.com or any chess program for analysis, along with the current position
   as FEN.
 - **Load FEN** starts a game from any position, as either side.
+- **Multi-move games**: pick 2 or 3 under "Moves per turn" when starting a new
+  game, and each side makes that many moves in a row before the other moves.
+  The rules follow Marseillais chess: the game's first turn is a single move,
+  a check ends the turn at once, and a pawn's double step can only be taken en
+  passant if it was the last move of its turn. The status line shows which
+  move of the turn you are on, and Undo takes back one move at a time. The bot
+  and win mode work out each move of a turn in turn, and at 1 move per turn
+  everything plays exactly as before.
 - **Install it** from the browser's menu (Install, or Add to Home Screen on a
   phone) and it runs as an app. Once opened it works offline.
 

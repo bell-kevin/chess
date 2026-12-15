@@ -1,4 +1,4 @@
-import { ChessGame } from './ChessGame';
+import { ChessGame, MAX_MOVES_PER_TURN } from './ChessGame';
 import { Difficulty, Move, PieceColor, PromotionPiece } from './types';
 import { getSquareName, parseSquareName } from './utils';
 
@@ -17,6 +17,8 @@ export interface SavedGame {
   playerColor: PieceColor;
   difficulty: Difficulty;
   winMode: boolean;
+  /** Moves per turn in a multi-move game. Missing in saves from before it existed. */
+  movesPerTurn?: number;
 }
 
 const STORAGE_KEY = 'chess:saved-game';
@@ -60,9 +62,13 @@ export const browserStorage = (): Storage | null => {
  * if the start position is malformed or any move is not legal where it was
  * played, rather than resuming a game that differs from the one saved.
  */
-export const replayGame = (startFen: string, moves: string[]): ChessGame | null => {
+export const replayGame = (
+  startFen: string,
+  moves: string[],
+  movesPerTurn = 1,
+): ChessGame | null => {
   if (ChessGame.validateFEN(startFen) !== null) return null;
-  const game = new ChessGame(startFen);
+  const game = new ChessGame(startFen, { movesPerTurn });
   for (const text of moves) {
     const from = parseSquareName(text.slice(0, 2));
     const to = parseSquareName(text.slice(2, 4));
@@ -87,7 +93,11 @@ const isSavedGame = (value: unknown): value is SavedGame => {
     saved.moves.every((move) => typeof move === 'string') &&
     (saved.playerColor === 'white' || saved.playerColor === 'black') &&
     DIFFICULTIES.includes(saved.difficulty as Difficulty) &&
-    typeof saved.winMode === 'boolean'
+    typeof saved.winMode === 'boolean' &&
+    (saved.movesPerTurn === undefined ||
+      (Number.isInteger(saved.movesPerTurn) &&
+        (saved.movesPerTurn as number) >= 1 &&
+        (saved.movesPerTurn as number) <= MAX_MOVES_PER_TURN))
   );
 };
 
@@ -104,7 +114,7 @@ export const loadSavedGame = (
     if (!text) return null;
     const saved: unknown = JSON.parse(text);
     if (!isSavedGame(saved)) return null;
-    const game = replayGame(saved.startFen, saved.moves);
+    const game = replayGame(saved.startFen, saved.moves, saved.movesPerTurn ?? 1);
     return game ? { saved, game } : null;
   } catch {
     return null;
