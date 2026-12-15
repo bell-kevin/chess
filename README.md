@@ -126,6 +126,13 @@ when you play Black, and Undo takes back your last move and the bot's reply.
   Chess.com or any chess program for analysis, along with the current position
   as FEN.
 - **Load FEN** starts a game from any position, as either side.
+- **Premoves**: while the bot is thinking, move your pieces as usual to queue
+  your next moves, as many as ten ahead. The board shows where they will leave
+  your pieces, with their squares tinted red, and each one plays the moment the
+  bot has replied. If the bot's move makes the next one illegal (it takes the
+  piece, blocks the way or gives check), the whole queue is dropped. Clear, or a
+  right-click on the board, cancels them; a pawn premoved to the last rank
+  becomes a queen.
 - **Install it** from the browser's menu (Install, or Add to Home Screen on a
   phone) and it runs as an app. Once opened it works offline.
 

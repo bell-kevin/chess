@@ -24,6 +24,10 @@ interface ChessBoardProps {
   onSquareClick: (position: Position) => void;
   /** A piece dragged from `from` and let go over `to`. */
   onDrop?: (from: Position, to: Position) => void;
+  /** Moves queued to play once the bot has moved; their squares are tinted. */
+  premoves?: { from: Position; to: Position }[];
+  /** A right-click on the board, which clears queued premoves as on other sites. */
+  onCancelPremoves?: () => void;
 }
 
 const ROWS = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -141,6 +145,8 @@ export const ChessBoard = (props: ChessBoardProps) => {
     orientation = 'white',
     movableColor = null,
     onSquareClick,
+    premoves = [],
+    onCancelPremoves,
   } = props;
   const { board, lastMove, isCheck, currentPlayer } = gameState;
 
@@ -308,6 +314,9 @@ export const ChessBoard = (props: ChessBoardProps) => {
       (isSamePosition(lastMove.from, position) || isSamePosition(lastMove.to, position));
     const isCheckedKing =
       isCheck && piece?.type === 'king' && piece.color === currentPlayer;
+    const isPremoveSquare = premoves.some(
+      (premove) => isSamePosition(premove.from, position) || isSamePosition(premove.to, position),
+    );
     const isHintFrom = hint !== null && isSamePosition(hint.from, position);
     const isHintTo = hint !== null && isSamePosition(hint.to, position);
     const isDragOrigin = drag !== null && isSamePosition(drag.from, position);
@@ -324,6 +333,7 @@ export const ChessBoard = (props: ChessBoardProps) => {
     let background: string;
     if (isCheckedKing) background = 'bg-rose-400/90';
     else if (isSelected) background = 'bg-sky-400/70';
+    else if (isPremoveSquare) background = 'bg-red-400/60';
     else if (isHintFrom || isHintTo) background = 'bg-emerald-400/55';
     else if (isLastMove) background = 'bg-amber-300/50';
     else background = getSquareColor(row, col) === 'light' ? 'bg-[#eeddc0]' : 'bg-[#b48761]';
@@ -335,11 +345,12 @@ export const ChessBoard = (props: ChessBoardProps) => {
       : isHintTo
         ? ', where the recommended move goes'
         : '';
+    const premoveLabel = isPremoveSquare ? ', premove' : '';
     const label = piece
       ? `${squareName}, ${piece.color} ${PIECE_NAMES[piece.type]}${
           move ? (isCapture ? ', capture' : ', move here') : ''
-        }${hintLabel}`
-      : `${squareName}, empty${move ? ', move here' : ''}${hintLabel}`;
+        }${hintLabel}${premoveLabel}`
+      : `${squareName}, empty${move ? ', move here' : ''}${hintLabel}${premoveLabel}`;
 
     const isFocusTarget = isSamePosition(focusedSquare, position);
     const coordinateTone =
@@ -415,6 +426,11 @@ export const ChessBoard = (props: ChessBoardProps) => {
       ref={boardRef}
       role="grid"
       aria-label="Chess board"
+      onContextMenu={(event) => {
+        if (premoves.length === 0 || !onCancelPremoves) return;
+        event.preventDefault();
+        onCancelPremoves();
+      }}
       className={`board-frame relative flex flex-col overflow-hidden rounded-lg shadow-2xl ring-4 ring-[#7a5230] ${
         drag ? 'cursor-grabbing' : ''
       }`}
