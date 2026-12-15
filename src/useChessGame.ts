@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChessGame, STARTING_FEN } from './ChessGame';
 import { BotAnalysis } from './botProtocol';
 import { BotRunner, createBotRunner } from './botRunner';
 import { loadSavedGame, saveGame, toCoordinate } from './savedGame';
 import {
+  canPremove as isPremoveTarget,
+  MAX_PREMOVES,
+  playNextPremove,
+  Premove,
+  premoveDestinations,
+  projectPremoves,
+} from './premoves';
+import {
+  Board,
   Difficulty,
   GameState,
   Move,
@@ -44,6 +53,14 @@ export interface NewGameSettings {
 
 export interface ChessGameController {
   state: GameState;
+  /**
+   * The board to draw: the real one, with any queued premoves already made on
+   * it so the player can see where their pieces will be.
+   */
+  board: Board;
+  /** Moves queued while the bot thinks, played in order as each turn comes. */
+  premoves: Premove[];
+  clearPremoves: () => void;
   selected: Position | null;
   /** Legal moves from the selected square, for highlighting. */
   candidateMoves: Move[];
@@ -85,6 +102,14 @@ export interface ChessGameController {
 const MIN_THINKING_MS = 350;
 
 /**
+ * How long a premove waits after the bot's move lands, so the player sees the
+ * bot's move before their own answers it.
+ */
+const PREMOVE_DELAY_MS = 250;
+
+const NO_PREMOVES: Premove[] = [];
+
+/**
  * Matches an analysis back onto the game's own legal moves, so the hint carries
  * the piece, the capture and the castling flag that describing it needs.
  * Returns `null` when the position no longer contains that move, which is what
@@ -117,6 +142,7 @@ export const useChessGame = (): ChessGameController => {
 
   const [state, setState] = useState<GameState>(() => game.getGameState());
   const [selected, setSelected] = useState<Position | null>(null);
+  const [queuedPremoves, setPremoves] = useState<Premove[]>([]);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(
     null,
   );
@@ -178,10 +204,35 @@ export const useChessGame = (): ChessGameController => {
     turnToken.current += 1;
   }, []);
 
+  /**
+   * While the bot thinks, the player can queue moves of their own. A finished
+   * game keeps none, so a queue left over from it simply stops counting.
+   */
+  const premoves = state.gameOver ? NO_PREMOVES : queuedPremoves;
+  const canQueue =
+    !state.gameOver && pendingPromotion === null && state.currentPlayer !== playerColor;
+  const board = useMemo(
+    () => (premoves.length > 0 ? projectPremoves(state.board, premoves) : state.board),
+    [premoves, state.board],
+  );
+
   // Computed on every render rather than memoised: the engine caches its legal
   // move list internally, and memoising on `selected` alone would serve stale
-  // moves the moment the board changed underneath a live selection.
-  const candidateMoves = selected ? game.getLegalMovesFrom(selected) : [];
+  // moves the moment the board changed underneath a live selection. While
+  // the bot thinks they are the squares the selected piece can be premoved to.
+  const selectedPiece = selected ? board[selected.row][selected.col] : null;
+  const candidateMoves: Move[] = !selected
+    ? []
+    : canQueue
+      ? selectedPiece && selectedPiece.color === playerColor
+        ? premoveDestinations(board, selected).map((to) => ({
+            from: selected,
+            to,
+            piece: selectedPiece,
+            capturedPiece: board[to.row][to.col] ?? undefined,
+          }))
+        : []
+      : game.getLegalMovesFrom(selected);
 
   const showsHint =
     winMode &&
@@ -218,8 +269,46 @@ export const useChessGame = (): ChessGameController => {
     [game, playerColor, sync],
   );
 
+  /** Queues a premove if the piece on `from` can go to `to`, and reports whether it did. */
+  const tryPremove = useCallback(
+    (from: Position, to: Position): boolean => {
+      const piece = board[from.row][from.col];
+      if (!piece || piece.color !== playerColor) return false;
+      if (premoves.length >= MAX_PREMOVES || !isPremoveTarget(board, from, to)) return false;
+      setPremoves([...premoves, { from, to }]);
+      setSelected(null);
+      return true;
+    },
+    [board, playerColor, premoves],
+  );
+
+  const clearPremoves = useCallback(() => {
+    setPremoves([]);
+    setSelected(null);
+  }, []);
+
+  /** Picks pieces and queues premoves on the board as it will stand after them. */
+  const selectPremoveSquare = useCallback(
+    (position: Position) => {
+      if (selected) {
+        if (isSamePosition(selected, position)) {
+          setSelected(null);
+          return;
+        }
+        if (tryPremove(selected, position)) return;
+      }
+      const piece = board[position.row][position.col];
+      setSelected(piece && piece.color === playerColor ? position : null);
+    },
+    [board, playerColor, selected, tryPremove],
+  );
+
   const selectSquare = useCallback(
     (position: Position) => {
+      if (canQueue) {
+        selectPremoveSquare(position);
+        return;
+      }
       if (!canMove) return;
 
       if (selected) {
@@ -234,18 +323,38 @@ export const useChessGame = (): ChessGameController => {
       const piece = game.getPieceAt(position);
       setSelected(piece && piece.color === playerColor ? position : null);
     },
-    [canMove, game, playerColor, selected, tryMove],
+    [canMove, canQueue, game, playerColor, selectPremoveSquare, selected, tryMove],
   );
 
   const movePiece = useCallback(
     (from: Position, to: Position) => {
+      if (canQueue) {
+        if (!tryPremove(from, to)) setSelected(from);
+        return;
+      }
       if (!canMove) return;
       // A drop that is not a legal move puts the piece back, still selected,
       // so its moves stay on show for another try.
       if (!tryMove(from, to)) setSelected(from);
     },
-    [canMove, tryMove],
+    [canMove, canQueue, tryMove, tryPremove],
   );
+
+  /** Plays the first queued premove once the turn comes back to the player. */
+  const premoveDue =
+    premoves.length > 0 &&
+    !state.gameOver &&
+    pendingPromotion === null &&
+    state.currentPlayer === playerColor;
+  useEffect(() => {
+    if (!premoveDue) return;
+    const timer = setTimeout(() => {
+      setPremoves(playNextPremove(game, premoves, playerColor));
+      setSelected(null);
+      sync();
+    }, PREMOVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [game, playerColor, premoveDue, premoves, sync]);
 
   const completePromotion = useCallback(
     (piece: PromotionPiece) => {
@@ -274,6 +383,7 @@ export const useChessGame = (): ChessGameController => {
       if (settings.difficulty) setDifficultyState(settings.difficulty);
       setStartFen(STARTING_FEN);
       game.reset();
+      setPremoves([]);
       setSelected(null);
       setPendingPromotion(null);
       sync();
@@ -291,6 +401,7 @@ export const useChessGame = (): ChessGameController => {
       setPlayerColor(color);
       setStartFen(start);
       game.reset(start);
+      setPremoves([]);
       setSelected(null);
       setPendingPromotion(null);
       sync();
@@ -329,6 +440,7 @@ export const useChessGame = (): ChessGameController => {
       game.undoLastMove();
     } while (game.getCurrentPlayer() !== playerColor && game.getMoveHistory().length > 0);
 
+    setPremoves([]);
     setSelected(null);
     setPendingPromotion(null);
     sync();
@@ -404,6 +516,9 @@ export const useChessGame = (): ChessGameController => {
 
   return {
     state,
+    board,
+    premoves,
+    clearPremoves,
     selected,
     candidateMoves,
     pendingPromotion,

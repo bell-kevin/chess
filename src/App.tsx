@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   AlertCircle,
   Crown,
+  X,
   FileDown,
   FileUp,
   Handshake,
@@ -25,6 +26,7 @@ import { CapturedPieces, MoveHistory } from './GamePanels';
 import { WinModePanel } from './WinModePanel';
 import { NewGameSettings, useChessGame } from './useChessGame';
 import { Difficulty } from './types';
+import { getSquareName } from './utils';
 
 const CONTROL_BUTTON =
   'flex flex-1 basis-24 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold shadow transition active:scale-[.98] short:flex-none short:basis-auto short:px-4';
@@ -62,6 +64,9 @@ function App() {
     fen,
     resumed,
     undo,
+    board,
+    premoves,
+    clearPremoves,
   } = controller;
 
   /**
@@ -193,16 +198,44 @@ function App() {
           </div>
 
           <ChessBoard
-            gameState={state}
+            // While moves are queued the board shows where they will leave the
+            // pieces, so the next one can be planned from there.
+            gameState={board === state.board ? state : { ...state, board }}
             selected={selected}
             candidateMoves={candidateMoves}
-            disabled={state.gameOver || isThinking || pendingPromotion !== null}
+            // Left on while the bot thinks: that is when premoves are queued.
+            disabled={state.gameOver || pendingPromotion !== null}
+            premoves={premoves}
+            onCancelPremoves={clearPremoves}
             hint={hint && { from: hint.move.from, to: hint.move.to }}
             orientation={playerColor}
             movableColor={playerColor}
             onSquareClick={selectSquare}
             onDrop={movePiece}
           />
+
+          {premoves.length > 0 && (
+            <div className="flex w-full max-w-[34rem] items-center justify-between gap-2 rounded-lg bg-red-500/10 px-3 py-1.5 text-xs text-red-200">
+              <span>
+                <span className="font-semibold">
+                  {premoves.length} {premoves.length === 1 ? 'premove' : 'premoves'}:
+                </span>{' '}
+                <span className="font-mono">
+                  {premoves
+                    .map((premove) => `${getSquareName(premove.from)}–${getSquareName(premove.to)}`)
+                    .join(', ')}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={clearPremoves}
+                className="flex shrink-0 items-center gap-1 rounded-md bg-slate-700 px-2 py-1 font-semibold text-slate-100 transition hover:bg-slate-600"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Clear
+              </button>
+            </div>
+          )}
 
           {/*
             The labels collapse to icons on a landscape phone, where three
