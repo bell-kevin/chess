@@ -101,10 +101,22 @@ interface MoveHistoryProps {
   moveHistory: Move[];
   /** The position the game began in, which sets the first move's number and side. */
   startFen: string;
+  /**
+   * How many moves into the game the board is showing, while an earlier
+   * position is being looked at; `null` for the live game.
+   */
+  viewingPly?: number | null;
+  /** Shows the board as it stood after the first `ply` moves. Makes each move a button. */
+  onSelectPly?: (ply: number) => void;
 }
 
 /** The move list in standard algebraic notation, newest always in view. */
-export const MoveHistory = ({ moveHistory, startFen }: MoveHistoryProps) => {
+export const MoveHistory = ({
+  moveHistory,
+  startFen,
+  viewingPly = null,
+  onSelectPly,
+}: MoveHistoryProps) => {
   const scrollRef = useRef<HTMLOListElement>(null);
 
   useEffect(() => {
@@ -113,6 +125,28 @@ export const MoveHistory = ({ moveHistory, startFen }: MoveHistoryProps) => {
   }, [moveHistory.length]);
 
   const pairs = pairMoves(moveHistory, startFen);
+
+  /** One move in the list: a button that shows the board after it, where that is offered. */
+  const moveCell = (move: Move | undefined, placeholder: string) => {
+    if (!move) return <span className="w-16 shrink-0">{placeholder}</span>;
+    const ply = moveHistory.indexOf(move) + 1;
+    // The last move is the live position, so it counts as shown when nothing
+    // earlier is being looked at.
+    const shown = viewingPly === null ? ply === moveHistory.length : ply === viewingPly;
+    if (!onSelectPly) return <span className="w-16 shrink-0">{move.san}</span>;
+    return (
+      <button
+        type="button"
+        onClick={() => onSelectPly(ply)}
+        aria-current={shown ? 'step' : undefined}
+        className={`-mx-1 w-16 shrink-0 rounded px-1 text-left transition hover:bg-slate-700 ${
+          shown ? 'bg-sky-700/60 text-white' : ''
+        }`}
+      >
+        {move.san}
+      </button>
+    );
+  };
 
   return (
     <section className="flex min-h-0 flex-col" aria-label="Move history">
@@ -131,8 +165,8 @@ export const MoveHistory = ({ moveHistory, startFen }: MoveHistoryProps) => {
               <span className="w-7 shrink-0 text-right text-slate-500">
                 {pair.number}.
               </span>
-              <span className="w-16 shrink-0">{pair.white?.san ?? '…'}</span>
-              <span className="w-16 shrink-0">{pair.black?.san ?? ''}</span>
+              {moveCell(pair.white, '…')}
+              {moveCell(pair.black, '')}
             </li>
           ))}
         </ol>
