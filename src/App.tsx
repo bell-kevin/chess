@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
   Crown,
   X,
   FileDown,
@@ -24,6 +27,7 @@ import { pgnResult, toPGN } from './pgn';
 import { PromotionDialog } from './PromotionDialog';
 import { CapturedPieces, MoveHistory } from './GamePanels';
 import { pairMoves } from './moveList';
+import { isReviewing, positionAfter, Review, reviewAt } from './review';
 import { WinModePanel } from './WinModePanel';
 import { NewGameSettings, useChessGame } from './useChessGame';
 import { Difficulty } from './types';
@@ -31,6 +35,9 @@ import { getSquareName } from './utils';
 
 const CONTROL_BUTTON =
   'flex flex-1 basis-24 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-semibold shadow transition active:scale-[.98] short:flex-none short:basis-auto short:px-4';
+
+const REVIEW_BUTTON =
+  'rounded-md bg-slate-700 p-1.5 text-slate-100 transition hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-40';
 
 const RESULT_TEXT: Record<string, string> = {
   stalemate: 'Stalemate — the game is a draw.',
@@ -79,12 +86,28 @@ function App() {
   >(() => (resumed ? null : 'new-game'));
   const [resultDismissed, setResultDismissed] = useState(false);
 
+  /**
+   * An earlier position picked from the move list, shown on the board until the
+   * player goes back to the game. It stays while the game still begins with the
+   * moves that led there, so the bot replying does not end it, but undoing past
+   * it does.
+   */
+  const [review, setReview] = useState<Review | null>(null);
+  const reviewing = isReviewing(review, state.moveHistory);
+  const reviewedState = useMemo(
+    () => (reviewing ? positionAfter(startFen, state.moveHistory, review.ply) : null),
+    [reviewing, review, startFen, state.moveHistory],
+  );
+  const showPly = (ply: number) => setReview(reviewAt(state.moveHistory, ply));
+  const viewingPly = reviewedState && review ? review.ply : null;
+
   // A dismissed result banner must reappear when the next game ends, so the
   // two actions that can un-end a game clear the flag as they go. Deriving it
   // from an effect on `gameOver` would fire a second render every time.
   const startNewGame = (settings?: NewGameSettings) => {
     setResultDismissed(false);
     setDialog(null);
+    setReview(null);
     newGame(settings);
   };
   const takeBackMove = () => {
@@ -133,6 +156,17 @@ function App() {
   const activeLabel = difficultyLabel(difficulty);
   // One row of the move list per move number, counted from where the game began.
   const fullMoves = pairMoves(state.moveHistory, startFen).length;
+  // The captured-piece trays follow the board, so they match an earlier position too.
+  const shownMoves = reviewedState ? reviewedState.moveHistory : state.moveHistory;
+
+  /** A move named the way the list shows it: `12. Nf3`, or `12... Nf6` for Black's. */
+  const moveLabel = (ply: number) => {
+    const move = state.moveHistory[ply - 1];
+    const pairs = pairMoves(state.moveHistory.slice(0, ply), startFen);
+    const pair = pairs[pairs.length - 1];
+    if (!move || !pair) return '';
+    return pair.black === move ? `${pair.number}... ${move.san}` : `${pair.number}. ${move.san}`;
+  };
 
   /** Starts a game from a pasted FEN; any problem with it is shown in the dialog. */
   const startFromPosition = (fen: string, color: typeof playerColor) => {
@@ -140,6 +174,7 @@ function App() {
     if (problem === null) {
       setResultDismissed(false);
       setDialog(null);
+      setReview(null);
     }
     return problem;
   };
@@ -185,7 +220,7 @@ function App() {
             height counts, all three share one row with the status in the middle.
           */}
           <div className="grid w-full max-w-[34rem] grid-cols-2 items-center gap-x-3 gap-y-1 px-1 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] short:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-            <CapturedPieces moveHistory={state.moveHistory} color="white" />
+            <CapturedPieces moveHistory={shownMoves} color="white" />
             <p
               className={`order-first col-span-2 flex items-center justify-center gap-2 text-center text-sm font-semibold sm:order-none sm:col-span-1 sm:max-w-56 sm:text-base short:order-none short:col-span-1 short:max-w-48 ${status.tone}`}
               role="status"
@@ -196,25 +231,87 @@ function App() {
               />
               <span>{status.text}</span>
             </p>
-            <CapturedPieces moveHistory={state.moveHistory} color="black" align="end" />
+            <CapturedPieces moveHistory={shownMoves} color="black" align="end" />
           </div>
 
-          <ChessBoard
-            // While moves are queued the board shows where they will leave the
-            // pieces, so the next one can be planned from there.
-            gameState={board === state.board ? state : { ...state, board }}
-            selected={selected}
-            candidateMoves={candidateMoves}
-            // Left on while the bot thinks: that is when premoves are queued.
-            disabled={state.gameOver || pendingPromotion !== null}
-            premoves={premoves}
-            onCancelPremoves={clearPremoves}
-            hint={hint && { from: hint.move.from, to: hint.move.to }}
-            orientation={playerColor}
-            movableColor={playerColor}
-            onSquareClick={selectSquare}
-            onDrop={movePiece}
-          />
+          {reviewedState ? (
+            // An earlier position, to look at only: nothing on it can be moved.
+            <ChessBoard
+              gameState={reviewedState}
+              selected={null}
+              candidateMoves={[]}
+              disabled
+              hint={null}
+              orientation={playerColor}
+              movableColor={null}
+              onSquareClick={() => {}}
+            />
+          ) : (
+            <ChessBoard
+              // While moves are queued the board shows where they will leave the
+              // pieces, so the next one can be planned from there.
+              gameState={board === state.board ? state : { ...state, board }}
+              selected={selected}
+              candidateMoves={candidateMoves}
+              // Left on while the bot thinks: that is when premoves are queued.
+              disabled={state.gameOver || pendingPromotion !== null}
+              premoves={premoves}
+              onCancelPremoves={clearPremoves}
+              hint={hint && { from: hint.move.from, to: hint.move.to }}
+              orientation={playerColor}
+              movableColor={playerColor}
+              onSquareClick={selectSquare}
+              onDrop={movePiece}
+            />
+          )}
+
+          {reviewedState && viewingPly !== null && (
+            <div
+              className="flex w-full max-w-[34rem] items-center justify-between gap-2 rounded-lg bg-sky-500/10 px-3 py-1.5 text-xs text-sky-100"
+              role="status"
+            >
+              <span>
+                {viewingPly === 0
+                  ? 'Looking at the starting position'
+                  : `Looking at the board after ${moveLabel(viewingPly)}`}
+              </span>
+              <span className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => showPly(0)}
+                  disabled={viewingPly === 0}
+                  aria-label="Show the starting position"
+                  className={REVIEW_BUTTON}
+                >
+                  <ChevronsLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => showPly(viewingPly - 1)}
+                  disabled={viewingPly === 0}
+                  aria-label="Show the move before"
+                  className={REVIEW_BUTTON}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => showPly(viewingPly + 1)}
+                  aria-label="Show the move after"
+                  className={REVIEW_BUTTON}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReview(null)}
+                  className="rounded-md bg-slate-700 px-2 py-1 font-semibold text-slate-100 transition hover:bg-slate-600"
+                >
+                  Back to game
+                </button>
+              </span>
+            </div>
+          )}
 
           {premoves.length > 0 && (
             <div className="flex w-full max-w-[34rem] items-center justify-between gap-2 rounded-lg bg-red-500/10 px-3 py-1.5 text-xs text-red-200">
@@ -287,7 +384,12 @@ function App() {
               onToggle={setWinMode}
             />
           </div>
-          <MoveHistory moveHistory={state.moveHistory} startFen={startFen} />
+          <MoveHistory
+            moveHistory={state.moveHistory}
+            startFen={startFen}
+            viewingPly={viewingPly}
+            onSelectPly={showPly}
+          />
           <div className="mt-3 flex gap-2">
             <button
               type="button"
