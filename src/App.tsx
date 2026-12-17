@@ -23,6 +23,7 @@ import {
 import { pgnResult, toPGN } from './pgn';
 import { PromotionDialog } from './PromotionDialog';
 import { CapturedPieces, MoveHistory } from './GamePanels';
+import { pairMoves } from './moveList';
 import { WinModePanel } from './WinModePanel';
 import { NewGameSettings, useChessGame } from './useChessGame';
 import { Difficulty } from './types';
@@ -130,7 +131,8 @@ function App() {
   };
 
   const activeLabel = difficultyLabel(difficulty);
-  const fullMoves = Math.ceil(state.moveHistory.length / 2);
+  // One row of the move list per move number, counted from where the game began.
+  const fullMoves = pairMoves(state.moveHistory, startFen).length;
 
   /** Starts a game from a pasted FEN; any problem with it is shown in the dialog. */
   const startFromPosition = (fen: string, color: typeof playerColor) => {
@@ -285,7 +287,7 @@ function App() {
               onToggle={setWinMode}
             />
           </div>
-          <MoveHistory moveHistory={state.moveHistory} />
+          <MoveHistory moveHistory={state.moveHistory} startFen={startFen} />
           <div className="mt-3 flex gap-2">
             <button
               type="button"

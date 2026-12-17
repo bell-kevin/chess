@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Move, PieceColor, PieceType } from './types';
 import { pieceImage } from './pieces';
+import { pairMoves } from './moveList';
 import { PIECE_VALUES } from './utils';
 
 /** Heavier pieces first, so a capture list reads at a glance. */
@@ -98,10 +99,12 @@ export const CapturedPieces = ({ moveHistory, color, align = 'start' }: Captured
 
 interface MoveHistoryProps {
   moveHistory: Move[];
+  /** The position the game began in, which sets the first move's number and side. */
+  startFen: string;
 }
 
 /** The move list in standard algebraic notation, newest always in view. */
-export const MoveHistory = ({ moveHistory }: MoveHistoryProps) => {
+export const MoveHistory = ({ moveHistory, startFen }: MoveHistoryProps) => {
   const scrollRef = useRef<HTMLOListElement>(null);
 
   useEffect(() => {
@@ -109,12 +112,7 @@ export const MoveHistory = ({ moveHistory }: MoveHistoryProps) => {
     if (node) node.scrollTop = node.scrollHeight;
   }, [moveHistory.length]);
 
-  const pairs: { number: number; white?: Move; black?: Move }[] = [];
-  moveHistory.forEach((move, index) => {
-    const moveNumber = Math.floor(index / 2) + 1;
-    if (index % 2 === 0) pairs.push({ number: moveNumber, white: move });
-    else pairs[pairs.length - 1].black = move;
-  });
+  const pairs = pairMoves(moveHistory, startFen);
 
   return (
     <section className="flex min-h-0 flex-col" aria-label="Move history">
@@ -133,7 +131,7 @@ export const MoveHistory = ({ moveHistory }: MoveHistoryProps) => {
               <span className="w-7 shrink-0 text-right text-slate-500">
                 {pair.number}.
               </span>
-              <span className="w-16 shrink-0">{pair.white?.san}</span>
+              <span className="w-16 shrink-0">{pair.white?.san ?? '…'}</span>
               <span className="w-16 shrink-0">{pair.black?.san ?? ''}</span>
             </li>
           ))}
