@@ -4,8 +4,7 @@
 
 A chess game against an AI opponent, built with React, TypeScript and Vite.
 
-Play it here: <https://bell-kevin.github.io/chess/>, or at
-<https://playchessonline.org/>.
+Play it here: <https://bell-kevin.github.io/chess/>.
 
 ## Rules
 
